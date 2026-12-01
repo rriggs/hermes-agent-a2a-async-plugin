@@ -10,20 +10,20 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
 - Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
   fresh activity for an unchanged row.
-- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). The work is
-  uncommitted as of this note; the base is `ca43c8c`.
+- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Committed as
+  `db75200`; no push and no PR yet.
 - Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
   `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
   `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
   from `completed_at` and the rest from `created_at`. SSE replay of an already-terminal row
   carries the recorded time; live events keep the clock. Plugin version 0.6.2.
-- Verification (uncommitted worktree on base `ca43c8c`): host suite 505 passed, 3 skipped;
+- Verification (tree at `db75200`): host suite 505 passed, 3 skipped;
   clean-export container suite 506 passed, 2 skipped with all three `a2a-sdk` interoperability
   tests; TUI delivery E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls,
   0 watch rows). Migration probe on a copy of the live `sven` store (153 rows): user_version
   11 to 12, `status_updated_at` added, completed rows backfilled from `completed_at`, and the
   rendered timestamp identical across reads one second apart.
-- Next: commit on the branch; no push or PR until the operator asks.
+- Next: review, then push and open a PR when the operator asks.
 
 ## Released state: v0.6.1 (2026-11-12)
 

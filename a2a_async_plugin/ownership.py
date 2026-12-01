@@ -613,20 +613,21 @@ class OwnershipStore:
                       SET state=?,
                           remote_state=CASE WHEN direction='outbound' THEN ?
                                             ELSE remote_state END,
-                          reply=?, completed_at=?
+                          reply=?, completed_at=?, status_updated_at=?
                     WHERE task_id=?
                       AND (state NOT IN ({terminal_marks})
                            OR (reply='' AND ?<>''))""",
-                (state, state, reply or "", now, task_id,
+                (state, state, reply or "", now, now, task_id,
                  *TERMINAL_REMOTE_STATES, reply or ""))
         else:
             con.execute(
                 f"""UPDATE a2a_tasks
                       SET state=?,
                           remote_state=CASE WHEN direction='outbound' THEN ?
-                                            ELSE remote_state END
+                                            ELSE remote_state END,
+                          status_updated_at=?
                     WHERE task_id=? AND state NOT IN ({terminal_marks})""",
-                (state, state, task_id, *TERMINAL_REMOTE_STATES))
+                (state, state, now, task_id, *TERMINAL_REMOTE_STATES))
 
     def consume_if_owned(self, task_id: str, session_id: str,
                          message_ids: list[str], *, state: Optional[str] = None,
@@ -828,12 +829,14 @@ class OwnershipStore:
                 cur = con.execute(
                     f"""UPDATE a2a_tasks
                           SET state=?, reply=COALESCE(?, reply), remote_state=?,
-                              completed_at=COALESCE(?, completed_at), reconciled_at=?
+                              completed_at=COALESCE(?, completed_at), reconciled_at=?,
+                              status_updated_at=CASE WHEN state<>? THEN ?
+                                                     ELSE status_updated_at END
                         WHERE task_id=? AND owner_session_id='' AND direction='outbound'
                           AND state NOT IN ({terminal_marks})
                           AND (? IS NULL OR released_at=?)""",
                     (state, reply if terminal else None, remote_state or state,
-                     now if terminal else None, now, task_id,
+                     now if terminal else None, now, state, now, task_id,
                      *TERMINAL_REMOTE_STATES, released_at, released_at))
             else:
                 cur = con.execute(
@@ -936,11 +939,12 @@ class OwnershipStore:
         """
         now = time.time() if now is None else now
         sql = ("""UPDATE a2a_tasks
-                      SET state=?, remote_state=?, reply=?, completed_at=?
+                      SET state=?, remote_state=?, reply=?, completed_at=?,
+                          status_updated_at=?
                     WHERE task_id=? AND owner_session_id='' AND direction='outbound'
                       AND (? IS NULL OR released_at=?)""")
         params: list[Any] = [protocol.STATE_CANCELED, protocol.STATE_CANCELED,
-                             "abandoned after the unowned-task TTL", now, task_id,
+                             "abandoned after the unowned-task TTL", now, now, task_id,
                              released_at, released_at]
         if expected_state is not None:
             sql += " AND state=?"

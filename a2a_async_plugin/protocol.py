@@ -54,7 +54,7 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 PROTOCOL_VERSION = "1.0"
-A2A_TASK_SCHEMA_VERSION = 11
+A2A_TASK_SCHEMA_VERSION = 12
 MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024
 _DEFAULT_OUTPUT_MODES = ("text/plain", "application/json")
 
@@ -140,6 +140,26 @@ def max_pingpong_turns() -> int:
 def now_iso() -> str:
     """ISO 8601 UTC timestamp with millisecond precision (A2A v1.0)."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def iso_from_epoch(value: Any) -> str:
+    """Render a persisted epoch timestamp the way ``now_iso`` renders the clock.
+
+    ``Task.status.timestamp`` is the time the status was recorded. Stored rows
+    carry epoch seconds (SQLite REAL); the wire carries ISO 8601. A missing or
+    malformed value falls back to the current time so one bad row cannot break
+    a read.
+    """
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return now_iso()
+    if ts <= 0:
+        return now_iso()
+    try:
+        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    except (OverflowError, OSError, ValueError):
+        return now_iso()
 
 
 def normalize_output_modes(values: Any = None, *,
@@ -1054,9 +1074,16 @@ def build_task(
     agent_text: str = "",
     *,
     created_at: str = "",
+    status_timestamp: Optional[Any] = None,
     parts: Optional[list[dict]] = None,
 ) -> dict:
     """Build an A2A v1.0 Task object for a message/send result.
+
+    ``status_timestamp`` is the epoch seconds (or preformatted ISO string) when
+    the reported state was recorded. It must be supplied whenever the caller is
+    rendering a stored row; omitting it means "this transition just happened"
+    and stamps the current time. Re-rendering an unchanged row with the current
+    time is the #28 defect: every poll looked like fresh activity.
 
     ``created_at`` is accepted for call-site compatibility but not serialized —
     the A2A v1.0 ``Task`` proto (``lf.a2a.v1.Task``) has no ``createdAt`` or
@@ -1064,11 +1091,16 @@ def build_task(
     reject unknown fields, so we must not include them.  The spec's §5.6.1
     timestamp-format example mentions them but they are not in the proto.
     """
-    now = now_iso()
+    if isinstance(status_timestamp, str) and status_timestamp:
+        stamp = status_timestamp
+    elif status_timestamp is not None:
+        stamp = iso_from_epoch(status_timestamp)
+    else:
+        stamp = now_iso()
     task: dict[str, Any] = {
         "id": task_id,
         "contextId": context_id,
-        "status": {"state": state, "timestamp": now},
+        "status": {"state": state, "timestamp": stamp},
     }
     reply_parts = copy.deepcopy(parts) if parts is not None else ([text_part(agent_text)] if agent_text else [])
     if reply_parts:
@@ -1119,16 +1151,18 @@ def task_output_parts(task: dict) -> Optional[list[dict]]:
 # --------------------------------------------------------------------------
 
 def status_update(task_id: str, context_id: str, state: str, text: str = "", *,
-                  parts: Optional[list[dict]] = None) -> dict:
+                  parts: Optional[list[dict]] = None,
+                  timestamp: Optional[str] = None) -> dict:
     """v1.0 StreamResponse with a statusUpdate member.
 
-    A status Message carries communication (progress, clarification, failure),
-    never a completed task's output: §3.7 puts results in artifacts, and a
-    status text repeating the artifact is exactly the duplicate #21 describes.
-    Text for a COMPLETED state is dropped here rather than left to each call
-    site, so no emitter can reintroduce it.
+    ``timestamp`` is for replaying an already-recorded transition; live events
+    omit it and get the current time. A status Message carries communication
+    (progress, clarification, failure), never a completed task's output: §3.7
+    puts results in artifacts, and a status text repeating the artifact is
+    exactly the duplicate #21 describes. Text for a COMPLETED state is dropped
+    here rather than left to each call site, so no emitter can reintroduce it.
     """
-    status: dict[str, Any] = {"state": state, "timestamp": now_iso()}
+    status: dict[str, Any] = {"state": state, "timestamp": timestamp or now_iso()}
     if state != STATE_COMPLETED:
         reply_parts = copy.deepcopy(parts) if parts is not None else ([text_part(text)] if text else [])
         if reply_parts:
@@ -1387,6 +1421,7 @@ class TaskStore:
                 created_at REAL NOT NULL,
                 created_iso TEXT NOT NULL,
                 completed_at REAL,
+                status_updated_at REAL NOT NULL DEFAULT 0,
                 direction TEXT NOT NULL DEFAULT 'inbound',
                 ownership TEXT NOT NULL DEFAULT 'local',
                 remote_state TEXT NOT NULL DEFAULT '',
@@ -1429,6 +1464,11 @@ class TaskStore:
                 # is popped with the waiter. JSON: {"output_modes": [...],
                 # "accepted_output_modes": [...] | null}.
                 ("output_settings", "TEXT NOT NULL DEFAULT '{}'"),
+                # Status transition time (schema v12, issue #28): the time the
+                # reported state was recorded. Rendered as Task.status.timestamp
+                # instead of the read time, so polling an unchanged row cannot
+                # look like fresh activity.
+                ("status_updated_at", "REAL NOT NULL DEFAULT 0"),
             ):
                 if name not in columns:
                     con.execute(f"ALTER TABLE a2a_tasks ADD COLUMN {name} {definition}")
@@ -1516,6 +1556,15 @@ class TaskStore:
                 """CREATE INDEX IF NOT EXISTS idx_a2a_task_messages_pending
                        ON a2a_task_messages (task_id, delivered_at)"""
             )
+            # Schema v12 (issue #28): Task.status.timestamp must be the time the
+            # state was recorded. Existing rows have no recorded transition, so
+            # backfill from the durable columns: terminal rows use completed_at,
+            # everything else created_at. A row that already has a value keeps it.
+            if version < 12:
+                con.execute(
+                    "UPDATE a2a_tasks SET status_updated_at = "
+                    "CASE WHEN completed_at IS NOT NULL THEN completed_at ELSE created_at END "
+                    "WHERE status_updated_at = 0")
             if version < A2A_TASK_SCHEMA_VERSION:
                 con.execute(f"PRAGMA user_version = {A2A_TASK_SCHEMA_VERSION}")
             elif version > A2A_TASK_SCHEMA_VERSION:
@@ -1567,7 +1616,8 @@ class TaskStore:
                 rows = con.execute(
                     "SELECT task_id, context_id, peer, agent_slug, tenant, state,"
                     " reply, created_at, created_iso, completed_at, direction,"
-                    " ownership, remote_state, reply_parts, deferred_at, output_settings"
+                    " ownership, remote_state, reply_parts, deferred_at, output_settings,"
+                    " status_updated_at"
                     " FROM a2a_tasks"
                 ).fetchall()
             finally:
@@ -1625,6 +1675,10 @@ class TaskStore:
                 except (TypeError, ValueError):
                     output_settings = {}
                 rec["output_settings"] = output_settings if isinstance(output_settings, dict) else {}
+                try:
+                    rec["status_updated_at"] = float(row[16] or 0.0)
+                except (IndexError, TypeError, ValueError):
+                    rec["status_updated_at"] = 0.0
             except (IndexError, TypeError, ValueError) as exc:
                 # One malformed row must not discard the rest of the
                 # recovered set — bounded error, log and continue.
@@ -1632,6 +1686,12 @@ class TaskStore:
                 continue
             if row[9] is not None:
                 rec["completed_at"] = row[9]
+            if not rec.get("status_updated_at"):
+                # Pre-v12 rows and any row whose transition time was never
+                # recorded: fall back to the durable lifecycle columns rather
+                # than letting the read render the current time.
+                rec["status_updated_at"] = float(
+                    rec.get("completed_at") or rec["created_at"] or 0.0)
             if rec["state"] not in TERMINAL_STATES and rec["direction"] == "inbound":
                 # Gateway died mid-task; nobody is coming to finish it.
                 # Conversion is IN-MEMORY ONLY (contract §C5 / NOTES #15):
@@ -1641,6 +1701,7 @@ class TaskStore:
                 rec["state"] = STATE_FAILED
                 rec["reply"] = "[gateway restarted before task completed]"
                 rec["completed_at"] = time.time()
+                rec["status_updated_at"] = rec["completed_at"]
                 rec["deferred_at"] = 0.0
                 restarted += 1
             with self._lock:
@@ -1665,11 +1726,13 @@ class TaskStore:
                 con.execute(
                     "INSERT INTO a2a_tasks (task_id, context_id, peer, agent_slug,"
                     " tenant, state, reply, reply_parts, created_at, created_iso, completed_at,"
-                    " direction, ownership, remote_state, deferred_at, output_settings)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                    " status_updated_at, direction, ownership, remote_state, deferred_at,"
+                    " output_settings)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                     " ON CONFLICT(task_id) DO UPDATE SET state=excluded.state,"
                     " reply=excluded.reply, reply_parts=excluded.reply_parts,"
                     " completed_at=excluded.completed_at,"
+                    " status_updated_at=excluded.status_updated_at,"
                     " direction=excluded.direction, ownership=excluded.ownership,"
                     " remote_state=excluded.remote_state, deferred_at=excluded.deferred_at,"
                     " output_settings=excluded.output_settings",
@@ -1679,7 +1742,8 @@ class TaskStore:
                         rec["state"], rec.get("reply", ""),
                         json.dumps(rec.get("reply_parts", []), ensure_ascii=False, separators=(",", ":")),
                         rec.get("created_at", 0.0), rec.get("created_iso", ""),
-                        rec.get("completed_at"), rec.get("direction", "inbound"),
+                        rec.get("completed_at"), rec.get("status_updated_at", 0.0),
+                        rec.get("direction", "inbound"),
                         rec.get("ownership", "local"), rec.get("remote_state", ""),
                         rec.get("deferred_at", 0.0),
                         json.dumps(rec.get("output_settings") or {}, ensure_ascii=False,
@@ -1717,6 +1781,7 @@ class TaskStore:
     def create(self, task_id: str, context_id: str, peer: str,
                agent_slug: str = "", tenant: str = "", direction: str = "inbound",
                ownership: str = "local", remote_state: str = "") -> dict:
+        created = time.time()
         rec = {
             "task_id": task_id,
             "context_id": context_id,
@@ -1726,8 +1791,9 @@ class TaskStore:
             "state": STATE_SUBMITTED,
             "reply": "",
             "reply_parts": [],
-            "created_at": time.time(),
+            "created_at": created,
             "created_iso": now_iso(),
+            "status_updated_at": created,
             "push_url": "",
             "push_config_id": "",
             "direction": direction or "inbound",
@@ -1746,7 +1812,9 @@ class TaskStore:
         with self._lock:
             rec = self._tasks.get(task_id)
             if rec and rec["state"] not in TERMINAL_STATES:
-                rec["state"] = state
+                if rec["state"] != state:
+                    rec["state"] = state
+                    rec["status_updated_at"] = time.time()
                 if rec.get("direction") == "outbound":
                     rec["remote_state"] = state
                 snapshot = dict(rec)
@@ -1874,6 +1942,7 @@ class TaskStore:
             rec["reply"] = reply
             rec["reply_parts"] = copy.deepcopy(reply_parts) if reply_parts is not None else []
             rec["completed_at"] = time.time()
+            rec["status_updated_at"] = rec["completed_at"]
             # Any terminal transition ends the deferral window. INPUT_REQUIRED is
             # non-terminal but still ends the "agent is working" state.
             rec["deferred_at"] = 0.0
@@ -1909,10 +1978,12 @@ class TaskStore:
                 return None
             if state in TERMINAL_STATES:
                 return None
+            now = time.time()
             rec["state"] = state or STATE_WORKING
             rec["reply"] = reply
             rec["reply_parts"] = copy.deepcopy(reply_parts) if reply_parts is not None else []
-            rec["deferred_at"] = time.time()
+            rec["deferred_at"] = now
+            rec["status_updated_at"] = now
             if output_settings is not None:
                 rec["output_settings"] = copy.deepcopy(output_settings)
             out = dict(rec)
@@ -2054,6 +2125,9 @@ class TaskStore:
             rec["state"],
             rec.get("reply", ""),
             created_at=rec.get("created_iso", ""),
+            status_timestamp=(rec.get("status_updated_at")
+                              or rec.get("completed_at")
+                              or rec.get("created_at")),
             parts=rec.get("reply_parts") or None,
         )
         if not include_artifacts:

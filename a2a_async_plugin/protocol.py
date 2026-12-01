@@ -163,18 +163,32 @@ def iso_from_epoch(value: Any) -> str:
 
 
 def _coerce_epoch(value: Any) -> float:
-    """Best-effort positive epoch from a durable column, or 0.0.
+    """Best-effort positive, renderable epoch from a durable column, or 0.0.
 
-    SQLite's REAL affinity does not reject text, so a legacy or hand-edited
-    row can carry an ISO string in ``completed_at`` or ``deferred_at``.
-    Recovery must degrade to the next candidate column instead of abandoning
-    the whole store on one bad value.
+    SQLite's REAL affinity does not reject text, and it will happily store
+    ``inf`` or a finite value outside ``datetime``'s range. Recovery must
+    degrade to the next candidate column instead of abandoning the store on
+    one bad value, and a value ``iso_from_epoch`` cannot render must not be
+    selected: the render would fall back to the current clock and make an
+    unchanged row look freshly updated on every read.
     """
     try:
         stamp = float(value or 0.0)
     except (TypeError, ValueError):
         return 0.0
-    return stamp if stamp > 0 else 0.0
+    if not math.isfinite(stamp) or stamp <= 0:
+        return 0.0
+    try:
+        datetime.fromtimestamp(stamp, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return 0.0
+    return stamp
+
+
+# Distinct from None: ``build_task(None)`` means "this transition just
+# happened" and stamps the clock; a stored row with no usable timestamp must
+# omit the field instead of inventing one (issue #28 review round 2).
+_OMIT_TIMESTAMP = object()
 
 
 def normalize_output_modes(values: Any = None, *,
@@ -1097,8 +1111,10 @@ def build_task(
     ``status_timestamp`` is the epoch seconds (or preformatted ISO string) when
     the reported state was recorded. It must be supplied whenever the caller is
     rendering a stored row; omitting it means "this transition just happened"
-    and stamps the current time. Re-rendering an unchanged row with the current
-    time is the #28 defect: every poll looked like fresh activity.
+    and stamps the current time. A stored row with no usable timestamp passes
+    ``_OMIT_TIMESTAMP``, which omits the field instead of inventing a
+    transition time. Re-rendering an unchanged row with the current time is
+    the #28 defect: every poll looked like fresh activity.
 
     ``created_at`` is accepted for call-site compatibility but not serialized —
     the A2A v1.0 ``Task`` proto (``lf.a2a.v1.Task``) has no ``createdAt`` or
@@ -1106,17 +1122,22 @@ def build_task(
     reject unknown fields, so we must not include them.  The spec's §5.6.1
     timestamp-format example mentions them but they are not in the proto.
     """
-    if isinstance(status_timestamp, str) and status_timestamp:
+    if status_timestamp is _OMIT_TIMESTAMP:
+        stamp = None
+    elif isinstance(status_timestamp, str) and status_timestamp:
         stamp = status_timestamp
     elif status_timestamp is not None:
-        stamp = iso_from_epoch(status_timestamp)
+        usable = _coerce_epoch(status_timestamp)
+        stamp = iso_from_epoch(usable) if usable else None
     else:
         stamp = now_iso()
     task: dict[str, Any] = {
         "id": task_id,
         "contextId": context_id,
-        "status": {"state": state, "timestamp": stamp},
+        "status": {"state": state},
     }
+    if stamp:
+        task["status"]["timestamp"] = stamp
     reply_parts = copy.deepcopy(parts) if parts is not None else ([text_part(agent_text)] if agent_text else [])
     if reply_parts:
         if state == STATE_COMPLETED:
@@ -2145,9 +2166,11 @@ class TaskStore:
             rec["state"],
             rec.get("reply", ""),
             created_at=rec.get("created_iso", ""),
-            status_timestamp=(rec.get("status_updated_at")
-                              or rec.get("completed_at")
-                              or rec.get("created_at")),
+            status_timestamp=(
+                _coerce_epoch(rec.get("status_updated_at"))
+                or _coerce_epoch(rec.get("completed_at"))
+                or _coerce_epoch(rec.get("created_at"))
+                or _OMIT_TIMESTAMP),
             parts=rec.get("reply_parts") or None,
         )
         if not include_artifacts:

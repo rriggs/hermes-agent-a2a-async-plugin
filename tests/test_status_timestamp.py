@@ -169,6 +169,47 @@ def test_schema_11_malformed_completed_at_does_not_abort_recovery(db_path):
         protocol.iso_from_epoch(broken["created_at"])
 
 
+def test_schema_11_unrenderable_timestamp_falls_back_and_stays_stable(db_path, monkeypatch):
+    """inf or out-of-range legacy timestamps must not render as 'now' on reads."""
+    store = protocol.TaskStore(db_path)
+    for tid in ("inf", "huge"):
+        store.create(tid, CTX, "peer")
+        store.complete(tid, protocol.STATE_COMPLETED, "ok")
+    store.create("no_candidate", CTX, "peer")
+    store.complete("no_candidate", protocol.STATE_COMPLETED, "ok")
+
+    with sqlite3.connect(db_path) as con:
+        con.execute("ALTER TABLE a2a_tasks DROP COLUMN status_updated_at")
+        con.execute("PRAGMA user_version = 11")
+        con.execute("UPDATE a2a_tasks SET completed_at=? WHERE task_id='inf'",
+                    (float("inf"),))
+        con.execute("UPDATE a2a_tasks SET completed_at=? WHERE task_id='huge'",
+                    (1e15,))
+        con.execute(
+            "UPDATE a2a_tasks SET completed_at=?, created_at=? WHERE task_id='no_candidate'",
+            (float("inf"), float("inf")))
+        con.commit()
+
+    reopened = protocol.TaskStore(db_path)
+    for tid in ("inf", "huge"):
+        rec = reopened.get(tid)
+        assert rec is not None
+        first = reopened.to_task(rec)["status"]["timestamp"]
+        # Advance the render clock between reads. If an unrenderable stored
+        # value is selected, iso_from_epoch falls back to now_iso() and the
+        # unchanged row appears to have a new transition time.
+        monkeypatch.setattr(protocol, "now_iso", lambda: "2099-01-01T00:00:00.000Z")
+        second = reopened.to_task(rec)["status"]["timestamp"]
+        assert first == second
+        assert first == protocol.iso_from_epoch(rec["created_at"])
+
+    # No usable candidate: omit the timestamp instead of inventing a
+    # transition time that changes on every read.
+    rec = reopened.get("no_candidate")
+    assert rec is not None
+    assert "timestamp" not in reopened.to_task(rec)["status"]
+
+
 def test_ownership_state_transition_records_the_timestamp(db_path):
     """The ownership transaction writes the row directly; it must stamp too."""
     store = protocol.TaskStore(db_path)

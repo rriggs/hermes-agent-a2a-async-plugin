@@ -11,7 +11,8 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
   fresh activity for an unchanged row.
 - Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Committed as
-  `db75200`; no push and no PR yet.
+  `db75200`, docs at `40957d6`; pushed and opened as
+  [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30).
 - Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
   `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
   `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
@@ -23,7 +24,8 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   0 watch rows). Migration probe on a copy of the live `sven` store (153 rows): user_version
   11 to 12, `status_updated_at` added, completed rows backfilled from `completed_at`, and the
   rendered timestamp identical across reads one second apart.
-- Next: review, then push and open a PR when the operator asks.
+- Next: review and merge [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30)
+  when the operator says so; deployment is separate.
 
 ## Released state: v0.6.1 (2026-11-12)
 

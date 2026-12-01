@@ -1395,12 +1395,13 @@ class A2AAdapter(BasePlatformAdapter):
             )
             security.audit("inbound-rejected-peer-mismatch", peer, task_id, "")
             rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent))
-            self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
+            stored = self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
             return protocol.build_task(
                 task_id, context_id, protocol.STATE_REJECTED,
                 f"Context {context_id} belongs to a different peer. A context carries "
                 f"one peer's conversation; start a new context for a new correspondent.",
                 created_at=rec["created_iso"],
+                status_timestamp=(stored or rec).get("status_updated_at") or rec["created_at"],
             ), None
 
         # Anti-loop ping-pong protection
@@ -1410,13 +1411,14 @@ class A2AAdapter(BasePlatformAdapter):
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)",
                            context_id, turn, protocol.max_pingpong_turns())
             rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent))
-            self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
+            stored = self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
             return protocol.build_task(
                 task_id, context_id, protocol.STATE_REJECTED,
                 f"Anti-loop protection: context {context_id} exceeded "
                 f"{protocol.max_pingpong_turns()} turns. Start a new context or "
                 f"increase A2A_MAX_PINGPONG_TURNS.",
                 created_at=rec["created_iso"],
+                status_timestamp=(stored or rec).get("status_updated_at") or rec["created_at"],
             ), None
 
         text = protocol.extract_text(params, task_id=task_id,
@@ -1427,10 +1429,11 @@ class A2AAdapter(BasePlatformAdapter):
         self._release_body_read_slot()
         if not text:
             rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent))
-            self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
+            stored = self.tasks.complete(task_id, protocol.STATE_REJECTED, "")
             return protocol.build_task(
                 task_id, context_id, protocol.STATE_REJECTED,
                 "Empty task — nothing to do.", created_at=rec["created_iso"],
+                status_timestamp=(stored or rec).get("status_updated_at") or rec["created_at"],
             ), None
 
         framed = security.wrap_inbound(peer, text)
@@ -1486,16 +1489,18 @@ class A2AAdapter(BasePlatformAdapter):
                                          parts=reply_parts)
             task = (protocol.TaskStore.to_task(stored) if stored else protocol.build_task(
                 task_id, context_id, state, routed_text, created_at=rec["created_iso"],
+                status_timestamp=rec.get("status_updated_at") or rec["created_at"],
             ))
             return task, None
 
         if self._loop is None or self._message_handler is None:
-            self.tasks.complete(task_id, protocol.STATE_FAILED, "")
+            stored = self.tasks.complete(task_id, protocol.STATE_FAILED, "")
             protocol.metrics.tasks_failed += 1
             return protocol.build_task(
                 task_id, context_id, protocol.STATE_FAILED,
                 "Agent gateway not ready to accept A2A tasks.",
                 created_at=rec["created_iso"],
+                status_timestamp=(stored or rec).get("status_updated_at") or rec["created_at"],
             ), None
 
         fut = self._add_pending(
@@ -1533,11 +1538,12 @@ class A2AAdapter(BasePlatformAdapter):
         except Exception as e:
             self._pop_pending(task_id)
             msg = security.redact_outbound(f"Dispatch failed: {e}")
-            self.tasks.complete(task_id, protocol.STATE_FAILED, msg)
+            stored = self.tasks.complete(task_id, protocol.STATE_FAILED, msg)
             protocol.metrics.tasks_failed += 1
             return protocol.build_task(
                 task_id, context_id, protocol.STATE_FAILED, msg,
                 created_at=rec["created_iso"],
+                status_timestamp=(stored or rec).get("status_updated_at") or rec["created_at"],
             ), None
 
         self.tasks.set_state(task_id, protocol.STATE_WORKING)
@@ -1883,6 +1889,7 @@ class A2AAdapter(BasePlatformAdapter):
         # the blocking reply timeout.
         if _return_immediately(params):
             self.tasks.set_state(pending["task_id"], protocol.STATE_WORKING)
+            working = self.tasks.get(pending["task_id"])
             threading.Thread(
                 target=self._finalize_in_background,
                 args=(pending,),
@@ -1892,6 +1899,7 @@ class A2AAdapter(BasePlatformAdapter):
             task = protocol.build_task(
                 pending["task_id"], pending["context_id"], protocol.STATE_WORKING,
                 created_at=pending["created_iso"],
+                status_timestamp=(working or {}).get("status_updated_at"),
             )
             result = protocol.send_message_response(task) if v1_response else task
             return protocol.jsonrpc_result(req_id, result)
@@ -1915,6 +1923,7 @@ class A2AAdapter(BasePlatformAdapter):
         task = (protocol.TaskStore.to_task(stored) if stored else protocol.build_task(
             pending["task_id"], pending["context_id"], state, reply,
             created_at=pending["created_iso"],
+            status_timestamp=pending["created_iso"],
         ))
         result = protocol.send_message_response(task) if v1_response else task
         return protocol.jsonrpc_result(req_id, result)
@@ -1965,11 +1974,20 @@ class A2AAdapter(BasePlatformAdapter):
         handler.wfile.flush()
 
     def _emit_terminal(self, handler, task_id: str, context_id: str, state: str, reply: str,
-                       req_id: Any = None, parts: Optional[list[dict]] = None) -> None:
+                       req_id: Any = None, parts: Optional[list[dict]] = None,
+                       timestamp: Any = None) -> None:
         """Emit the final artifact/status events and close the stream (v1.0:
         closure signals terminal state, no ``final`` field).
 
+        ``timestamp`` is the recorded transition time when replaying an
+        already-terminal row; live completions omit it and use the clock.
         ``req_id`` is threaded into JSON-RPC-wrapped SSE frames per §9.4."""
+        if isinstance(timestamp, (int, float)):
+            stamp = protocol.iso_from_epoch(timestamp)
+        elif isinstance(timestamp, str) and timestamp:
+            stamp = timestamp
+        else:
+            stamp = None
         if state == protocol.STATE_COMPLETED:
             # The output travels as an artifact; the status event carries state
             # only. A text status message here is the §3.7 violation that made
@@ -1979,10 +1997,11 @@ class A2AAdapter(BasePlatformAdapter):
                 self._sse_write(handler, protocol.sse_data(
                     protocol.artifact_update(task_id, context_id, reply, parts=output_parts), req_id))
             self._sse_write(handler, protocol.sse_data(
-                protocol.status_update(task_id, context_id, state), req_id))
+                protocol.status_update(task_id, context_id, state, timestamp=stamp), req_id))
         else:
             self._sse_write(handler, protocol.sse_data(
-                protocol.status_update(task_id, context_id, state, reply, parts=parts), req_id))
+                protocol.status_update(task_id, context_id, state, reply, parts=parts,
+                                       timestamp=stamp), req_id))
         self._sse_write(handler, protocol.sse_done())
 
     def _rpc_message_stream(self, handler, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None) -> None:
@@ -2006,12 +2025,15 @@ class A2AAdapter(BasePlatformAdapter):
                     handler, terminal["id"], terminal["contextId"],
                     terminal["status"]["state"], terminal_text,
                     req_id=req_id, parts=terminal_parts,
+                    timestamp=terminal["status"].get("timestamp"),
                 )
                 return
 
             task_id, context_id = pending["task_id"], pending["context_id"]
             self._sse_write(handler, protocol.sse_data(protocol.stream_task(
-                protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED, created_at=pending["created_iso"])),
+                protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED,
+                                    created_at=pending["created_iso"],
+                                    status_timestamp=pending["created_iso"])),
                 req_id))
             self._sse_write(handler, protocol.sse_data(
                 protocol.status_update(task_id, context_id, protocol.STATE_WORKING), req_id))
@@ -2024,6 +2046,7 @@ class A2AAdapter(BasePlatformAdapter):
             self._emit_terminal(
                 handler, task_id, context_id, state, reply,
                 req_id=req_id, parts=parts,
+                timestamp=(stored or {}).get("status_updated_at"),
             )
         except (BrokenPipeError, ConnectionResetError):
             logger.debug("A2A: stream client disconnected")
@@ -2066,6 +2089,7 @@ class A2AAdapter(BasePlatformAdapter):
             self._emit_terminal(
                 handler, task_id, rec["context_id"], state, reply,
                 req_id=req_id, parts=parts,
+                timestamp=stored.get("status_updated_at"),
             )
         except (BrokenPipeError, ConnectionResetError):
             logger.debug("A2A: subscribe client disconnected")
@@ -2220,8 +2244,10 @@ class A2AAdapter(BasePlatformAdapter):
         # A completed task's output is not a Message (§3.7), so a completed
         # notification carries the Task itself, which includes its artifacts.
         if state == protocol.STATE_COMPLETED:
+            stored = self.tasks.get(task_id)
             payload = {"task": protocol.build_task(
-                task_id, context_id, state, reply or "", parts=parts)}
+                task_id, context_id, state, reply or "", parts=parts,
+                status_timestamp=(stored or {}).get("status_updated_at"))}
         else:
             payload = protocol.status_update(task_id, context_id, state, (reply or "")[:2000])
 

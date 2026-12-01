@@ -352,6 +352,7 @@ The plugin uses the stdlib HTTP transport and the A2A JSON-RPC protocol. It has 
 | `a2a_async_plugin/security.py` | Inbound authentication, bind safety, outbound redaction, and audit helpers |
 | `tests/test_inbound_files.py` | Regression tests for inbound file parts, safe URL downloads, and request limits |
 | `tests/test_outbound_parts.py` | Regression tests for negotiated DataPart/FilePart replies and persistence |
+| `tests/test_status_timestamp.py` | Regression tests for `Task.status.timestamp` recording, reads, migration, and ownership transitions |
 
 ## Development
 

@@ -133,7 +133,7 @@ def test_taskstore_renders_and_restart_transition_have_correct_identity(tmp_path
     assert again is not None
     assert second == reopened.to_task(again)["status"]["message"]["messageId"]
     with sqlite3.connect(path) as con:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 11
+        assert con.execute("PRAGMA user_version").fetchone()[0] == protocol.A2A_TASK_SCHEMA_VERSION
 
 
 def test_artifact_update_accepts_multiple_parts():

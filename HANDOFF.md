@@ -5,17 +5,44 @@ Owner: Sven
 Repository: https://github.com/rriggs/hermes-agent-a2a-async-plugin.git
 Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-plugin
 
-## Current handoff status (2026-11-12)
+## Issue #28 work (current, 2026-11-30)
+
+- Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
+  `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
+  fresh activity for an unchanged row.
+- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Pushed through
+  `66dc5e6` and opened as
+  [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30); the review fix and
+  its status docs are on the branch.
+- Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
+  `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
+  `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
+  from `completed_at` and the rest from `created_at`. Recovery coerces every lifecycle
+  timestamp candidate with one bounded helper, so a text value in a REAL column falls through
+  to `created_at` instead of aborting store startup. SSE replay of an already-terminal row
+  carries the recorded time; live events keep the clock. Plugin version 0.6.2.
+- Review: Amy reviewed `f8c370c` and returned REQUEST CHANGES with one P1: a malformed legacy
+  `completed_at` aborted `TaskStore` construction for every row. Reproduced with a v11 store
+  holding one text timestamp beside a healthy row; fixed at `66dc5e6` with a regression test
+  that fails on `f8c370c`. Re-review pending.
+- Verification (tree at `66dc5e6`): host suite 506 passed, 3 skipped; clean-export container
+  suite 507 passed, 2 skipped with all three `a2a-sdk` interoperability tests; TUI delivery
+  E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows).
+  Migration probe on a copy of the live `sven` store (153 rows): user_version 11 to 12,
+  `status_updated_at` added, completed rows backfilled from `completed_at`, and the rendered
+  timestamp identical across reads one second apart.
+- Next: re-review round 2 pending; merge when the operator says so; deployment is separate.
+
+## Released state: v0.6.1 (2026-11-12)
 
 The standalone plugin provides the inbound asynchronous A2A gateway adapter, durable protocol/task
 state, security helpers, and outbound synchronous/asynchronous client tools.
 
 Current state:
 
-- `main` is `9386c87`, the merge commit of PR
-  [#27](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/27) on top of PR #26. The
-  annotated tag `v0.6.1` names the post-merge tip after the promoted review probes and this status
-  update.
+- `main` is `ca43c8c`, one test-only commit after the merge commit of PR
+  [#27](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/27) (`9386c87`) on top of PR
+  #26. The annotated tag `v0.6.1` names that tip.
 - `v0.6.1` is 0.6.0 plus a stable non-terminal status-message id (schema stays 11). It fixes Nic's
   duplicate-progress finding: a non-terminal status message was rebuilt on every `GetTask` with a
   fresh UUID, so a watch re-delivered the same progress note on every poll. `build_task()` and

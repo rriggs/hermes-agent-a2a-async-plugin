@@ -10,22 +10,29 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
 - Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
   fresh activity for an unchanged row.
-- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Committed as
-  `db75200`, docs at `40957d6`; pushed and opened as
-  [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30).
+- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Pushed through
+  `f8c370c` and opened as
+  [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30); review fix
+  `66dc5e6` is local and unpushed.
 - Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
   `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
   `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
-  from `completed_at` and the rest from `created_at`. SSE replay of an already-terminal row
+  from `completed_at` and the rest from `created_at`. Recovery coerces every lifecycle
+  timestamp candidate with one bounded helper, so a text value in a REAL column falls through
+  to `created_at` instead of aborting store startup. SSE replay of an already-terminal row
   carries the recorded time; live events keep the clock. Plugin version 0.6.2.
-- Verification (tree at `db75200`): host suite 505 passed, 3 skipped;
-  clean-export container suite 506 passed, 2 skipped with all three `a2a-sdk` interoperability
-  tests; TUI delivery E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls,
-  0 watch rows). Migration probe on a copy of the live `sven` store (153 rows): user_version
-  11 to 12, `status_updated_at` added, completed rows backfilled from `completed_at`, and the
-  rendered timestamp identical across reads one second apart.
-- Next: review and merge [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30)
-  when the operator says so; deployment is separate.
+- Review: Amy reviewed `f8c370c` and returned REQUEST CHANGES with one P1: a malformed legacy
+  `completed_at` aborted `TaskStore` construction for every row. Reproduced with a v11 store
+  holding one text timestamp beside a healthy row; fixed at `66dc5e6` with a regression test
+  that fails on `f8c370c`. Re-review pending.
+- Verification (tree at `66dc5e6`): host suite 506 passed, 3 skipped; clean-export container
+  suite 507 passed, 2 skipped with all three `a2a-sdk` interoperability tests; TUI delivery
+  E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows).
+  Migration probe on a copy of the live `sven` store (153 rows): user_version 11 to 12,
+  `status_updated_at` added, completed rows backfilled from `completed_at`, and the rendered
+  timestamp identical across reads one second apart.
+- Next: push `66dc5e6` and request a re-review when the operator approves; deployment is
+  separate.
 
 ## Released state: v0.6.1 (2026-11-12)
 

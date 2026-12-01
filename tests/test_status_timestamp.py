@@ -139,6 +139,36 @@ def test_schema_11_migrates_and_backfills_recorded_times(db_path):
     assert reopened.to_task(done_rec)["status"]["timestamp"] == protocol.iso_from_epoch(done_completed)
 
 
+def test_schema_11_malformed_completed_at_does_not_abort_recovery(db_path):
+    """A text value in a REAL lifecycle column must not kill store startup."""
+    store = protocol.TaskStore(db_path)
+    store.create("healthy", CTX, "peer")
+    store.complete("healthy", protocol.STATE_COMPLETED, "ok")
+    store.create("broken", CTX, "peer")
+    store.complete("broken", protocol.STATE_COMPLETED, "ok")
+
+    with sqlite3.connect(db_path) as con:
+        con.execute("ALTER TABLE a2a_tasks DROP COLUMN status_updated_at")
+        con.execute("PRAGMA user_version = 11")
+        # SQLite's REAL affinity keeps text, so the v12 backfill copies this
+        # into status_updated_at. A second healthy row proves recovery keeps
+        # the rest of the store instead of abandoning it.
+        con.execute("UPDATE a2a_tasks SET completed_at=? WHERE task_id='broken'",
+                    ("2026-11-30T20:22:11Z",))
+        con.execute("UPDATE a2a_tasks SET completed_at=1234.5 WHERE task_id='healthy'")
+        con.commit()
+
+    reopened = protocol.TaskStore(db_path)
+    healthy = reopened.get("healthy")
+    broken = reopened.get("broken")
+    assert healthy is not None and broken is not None
+    assert reopened.to_task(healthy)["status"]["timestamp"] == protocol.iso_from_epoch(1234.5)
+    # The unreadable completed_at falls through to created_at; rendering must
+    # not raise, and it must not pretend the row just changed.
+    assert reopened.to_task(broken)["status"]["timestamp"] == \
+        protocol.iso_from_epoch(broken["created_at"])
+
+
 def test_ownership_state_transition_records_the_timestamp(db_path):
     """The ownership transaction writes the row directly; it must stamp too."""
     store = protocol.TaskStore(db_path)

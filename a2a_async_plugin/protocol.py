@@ -162,6 +162,21 @@ def iso_from_epoch(value: Any) -> str:
         return now_iso()
 
 
+def _coerce_epoch(value: Any) -> float:
+    """Best-effort positive epoch from a durable column, or 0.0.
+
+    SQLite's REAL affinity does not reject text, so a legacy or hand-edited
+    row can carry an ISO string in ``completed_at`` or ``deferred_at``.
+    Recovery must degrade to the next candidate column instead of abandoning
+    the whole store on one bad value.
+    """
+    try:
+        stamp = float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return stamp if stamp > 0 else 0.0
+
+
 def normalize_output_modes(values: Any = None, *,
                            default: tuple[str, ...] = _DEFAULT_OUTPUT_MODES) -> list[str]:
     """Validate MIME modes, dedupe them, and always advertise text/plain first."""
@@ -1663,7 +1678,7 @@ class TaskStore:
                     "reply": row[6], "created_at": row[7], "created_iso": row[8],
                     "push_url": "", "push_config_id": "",
                     "direction": row[10], "ownership": row[11], "remote_state": row[12],
-                    "deferred_at": float(row[14] or 0.0),
+                    "deferred_at": _coerce_epoch(row[14]),
                 }
                 try:
                     reply_parts = json.loads(row[13] or "[]")
@@ -1676,8 +1691,8 @@ class TaskStore:
                     output_settings = {}
                 rec["output_settings"] = output_settings if isinstance(output_settings, dict) else {}
                 try:
-                    rec["status_updated_at"] = float(row[16] or 0.0)
-                except (IndexError, TypeError, ValueError):
+                    rec["status_updated_at"] = _coerce_epoch(row[16])
+                except IndexError:
                     rec["status_updated_at"] = 0.0
             except (IndexError, TypeError, ValueError) as exc:
                 # One malformed row must not discard the rest of the
@@ -1689,9 +1704,14 @@ class TaskStore:
             if not rec.get("status_updated_at"):
                 # Pre-v12 rows and any row whose transition time was never
                 # recorded: fall back to the durable lifecycle columns rather
-                # than letting the read render the current time.
-                rec["status_updated_at"] = float(
-                    rec.get("completed_at") or rec["created_at"] or 0.0)
+                # than letting the read render the current time. A legacy or
+                # hand-edited REAL column can hold text, so every candidate is
+                # coerced under the same bound; one bad value degrades to the
+                # next column instead of aborting the whole recovery pass.
+                rec["status_updated_at"] = (
+                    _coerce_epoch(rec.get("completed_at"))
+                    or _coerce_epoch(rec.get("created_at"))
+                    or 0.0)
             if rec["state"] not in TERMINAL_STATES and rec["direction"] == "inbound":
                 # Gateway died mid-task; nobody is coming to finish it.
                 # Conversion is IN-MEMORY ONLY (contract §C5 / NOTES #15):

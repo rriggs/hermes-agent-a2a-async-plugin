@@ -1975,19 +1975,24 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _emit_terminal(self, handler, task_id: str, context_id: str, state: str, reply: str,
                        req_id: Any = None, parts: Optional[list[dict]] = None,
-                       timestamp: Any = None) -> None:
+                       timestamp: Any = None, replay: bool = False) -> None:
         """Emit the final artifact/status events and close the stream (v1.0:
         closure signals terminal state, no ``final`` field).
 
         ``timestamp`` is the recorded transition time when replaying an
         already-terminal row; live completions omit it and use the clock.
+        ``replay`` marks a stored-row replay: when no usable recorded time
+        exists, omit the status timestamp instead of stamping the current
+        clock, so two replays of an unchanged row look identical.
         ``req_id`` is threaded into JSON-RPC-wrapped SSE frames per §9.4."""
-        if isinstance(timestamp, (int, float)):
-            stamp = protocol.iso_from_epoch(timestamp)
-        elif isinstance(timestamp, str) and timestamp:
+        if isinstance(timestamp, str) and timestamp:
             stamp = timestamp
+        elif isinstance(timestamp, (int, float)):
+            usable = protocol._coerce_epoch(timestamp)
+            stamp = protocol.iso_from_epoch(usable) if usable else None
         else:
             stamp = None
+        omit_timestamp = bool(replay and not stamp)
         if state == protocol.STATE_COMPLETED:
             # The output travels as an artifact; the status event carries state
             # only. A text status message here is the §3.7 violation that made
@@ -1997,11 +2002,13 @@ class A2AAdapter(BasePlatformAdapter):
                 self._sse_write(handler, protocol.sse_data(
                     protocol.artifact_update(task_id, context_id, reply, parts=output_parts), req_id))
             self._sse_write(handler, protocol.sse_data(
-                protocol.status_update(task_id, context_id, state, timestamp=stamp), req_id))
+                protocol.status_update(task_id, context_id, state, timestamp=stamp,
+                                       omit_timestamp=omit_timestamp), req_id))
         else:
             self._sse_write(handler, protocol.sse_data(
                 protocol.status_update(task_id, context_id, state, reply, parts=parts,
-                                       timestamp=stamp), req_id))
+                                       timestamp=stamp,
+                                       omit_timestamp=omit_timestamp), req_id))
         self._sse_write(handler, protocol.sse_done())
 
     def _rpc_message_stream(self, handler, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None) -> None:
@@ -2026,6 +2033,7 @@ class A2AAdapter(BasePlatformAdapter):
                     terminal["status"]["state"], terminal_text,
                     req_id=req_id, parts=terminal_parts,
                     timestamp=terminal["status"].get("timestamp"),
+                    replay=True,
                 )
                 return
 
@@ -2089,7 +2097,8 @@ class A2AAdapter(BasePlatformAdapter):
             self._emit_terminal(
                 handler, task_id, rec["context_id"], state, reply,
                 req_id=req_id, parts=parts,
-                timestamp=stored.get("status_updated_at"),
+                timestamp=protocol.stored_status_epoch(stored),
+                replay=True,
             )
         except (BrokenPipeError, ConnectionResetError):
             logger.debug("A2A: subscribe client disconnected")

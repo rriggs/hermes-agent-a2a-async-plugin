@@ -191,6 +191,19 @@ def _coerce_epoch(value: Any) -> float:
 _OMIT_TIMESTAMP = object()
 
 
+def stored_status_epoch(rec: dict) -> Optional[float]:
+    """The recorded transition epoch for a stored row, or None if none is usable.
+
+    Every candidate is validated by ``_coerce_epoch``: text, ``inf``, and
+    out-of-range values fall through, and a row with no usable candidate
+    returns None so callers omit the field instead of inventing a time.
+    """
+    return (_coerce_epoch(rec.get("status_updated_at"))
+            or _coerce_epoch(rec.get("completed_at"))
+            or _coerce_epoch(rec.get("created_at"))
+            or None)
+
+
 def normalize_output_modes(values: Any = None, *,
                            default: tuple[str, ...] = _DEFAULT_OUTPUT_MODES) -> list[str]:
     """Validate MIME modes, dedupe them, and always advertise text/plain first."""
@@ -1188,17 +1201,23 @@ def task_output_parts(task: dict) -> Optional[list[dict]]:
 
 def status_update(task_id: str, context_id: str, state: str, text: str = "", *,
                   parts: Optional[list[dict]] = None,
-                  timestamp: Optional[str] = None) -> dict:
+                  timestamp: Optional[str] = None,
+                  omit_timestamp: bool = False) -> dict:
     """v1.0 StreamResponse with a statusUpdate member.
 
     ``timestamp`` is for replaying an already-recorded transition; live events
-    omit it and get the current time. A status Message carries communication
+    omit it and get the current time. ``omit_timestamp`` is for replaying a
+    stored row with no usable recorded time: the field is omitted rather than
+    filled with the current clock, so two replays of an unchanged row look
+    identical. A status Message carries communication
     (progress, clarification, failure), never a completed task's output: §3.7
     puts results in artifacts, and a status text repeating the artifact is
     exactly the duplicate #21 describes. Text for a COMPLETED state is dropped
     here rather than left to each call site, so no emitter can reintroduce it.
     """
-    status: dict[str, Any] = {"state": state, "timestamp": timestamp or now_iso()}
+    status: dict[str, Any] = {"state": state}
+    if not omit_timestamp:
+        status["timestamp"] = timestamp or now_iso()
     if state != STATE_COMPLETED:
         reply_parts = copy.deepcopy(parts) if parts is not None else ([text_part(text)] if text else [])
         if reply_parts:
@@ -2166,11 +2185,7 @@ class TaskStore:
             rec["state"],
             rec.get("reply", ""),
             created_at=rec.get("created_iso", ""),
-            status_timestamp=(
-                _coerce_epoch(rec.get("status_updated_at"))
-                or _coerce_epoch(rec.get("completed_at"))
-                or _coerce_epoch(rec.get("created_at"))
-                or _OMIT_TIMESTAMP),
+            status_timestamp=(stored_status_epoch(rec) or _OMIT_TIMESTAMP),
             parts=rec.get("reply_parts") or None,
         )
         if not include_artifacts:

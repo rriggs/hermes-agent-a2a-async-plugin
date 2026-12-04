@@ -11,9 +11,9 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
   fresh activity for an unchanged row.
 - Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). PR #30 merged at
-  `4413683` and closed issue #28; the round-2 P2 fix was pushed after that merge and is
-  proposed as [PR #31](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/31).
-  Pushed through `2674026`; the round-3 replay fix and its status docs are on the branch.
+  `4413683` and closed issue #28. The remaining rounds landed via
+  [PR #31](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/31), merged at
+  `e548d0a` on 2026-12-04T03:52:53Z; `main` is `e548d0a`.
 - Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
   `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
   `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
@@ -24,20 +24,25 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   omitted rather than filled with the clock, while live transitions still stamp now. SSE replay
   of an already-terminal row carries the recorded time; live events keep the clock. Plugin
   version 0.6.2.
-- Review: Amy reviewed `f8c370c` (round 1), `4413683` (round 2), and `13b99e9` (round 3).
-  Round 1 P1: a malformed legacy `completed_at` aborted `TaskStore` construction; fixed at
-  `66dc5e6`. Round 2 P2: `inf` and out-of-range legacy timestamps were selected ahead of a
-  valid `created_at`, so the render fell back to the clock on every read; fixed at `d2be900`.
-  Round 3 P2: `SubscribeToTask` and an already-terminal `message/stream` still stamped the
-  clock when no stored time was usable; fixed at `2674026` with a regression covering the
-  snapshot and subscribe replay. Re-review pending.
-- Verification (tree at `2674026`): host suite 508 passed, 3 skipped; clean-export container
-  suite 509 passed, 2 skipped with all three `a2a-sdk` interoperability tests; TUI delivery
-  E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows).
-  Migration probe on a copy of the live `sven` store (153 rows): user_version 11 to 12,
-  `status_updated_at` added, completed rows backfilled from `completed_at`, and the rendered
-  timestamp identical across reads one second apart.
-- Next: re-review round 4 pending; merge when the operator says so; deployment is separate.
+- Review: Amy reviewed `f8c370c` (round 1), `4413683` (round 2), `13b99e9` (round 3), and
+  `6e4a3de` (round 4, ACCEPT-WITH-NOTES). Round 1 P1: a malformed legacy `completed_at`
+  aborted `TaskStore` construction; fixed at `66dc5e6`. Round 2 P2: `inf` and out-of-range
+  legacy timestamps were selected ahead of a valid `created_at`, so the render fell back to the
+  clock on every read; fixed at `d2be900`. Round 3 P2: `SubscribeToTask` and an already-terminal
+  `message/stream` still stamped the clock when no stored time was usable; fixed at `2674026`
+  with a regression covering the snapshot and subscribe replay. Round 4 confirmed the replay
+  surfaces agree and closed the P2; its only note was descriptive: the completed push is a live
+  completion path (it passes `status_updated_at` to `build_task`, which coerces or omits an
+  unusable value but does not fall back to `created_at`), so it is not a replay surface.
+- Verification (tree at `e548d0a`): post-merge host suite 508 passed, 3 skipped. Pre-merge at
+  `2674026`: host suite 508 passed, 3 skipped; clean-export container suite 509 passed, 2
+  skipped with all three `a2a-sdk` interoperability tests; TUI delivery E2E PASS; classic CLI
+  refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows). Migration probe on a copy of
+  the live `sven` store (153 rows): user_version 11 to 12, `status_updated_at` added, completed
+  rows backfilled from `completed_at`, and the rendered timestamp identical across reads one
+  second apart.
+- Next: tag `v0.6.2` on `e548d0a` and deploy to the 23 gateway copies, then verify each reports
+  0.6.2. Optional: correct the replay-surface sentence in the merged PR #31 description.
 
 ## Released state: v0.6.1 (2026-11-12)
 

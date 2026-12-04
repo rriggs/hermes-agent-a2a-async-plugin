@@ -10,28 +10,34 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
 - Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
   fresh activity for an unchanged row.
-- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). Pushed through
-  `66dc5e6` and opened as
-  [PR #30](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/30); the review fix and
-  its status docs are on the branch.
+- Branch: `fix/28-status-timestamp`, cut from `ca43c8c` (`main`, `v0.6.1`). PR #30 merged at
+  `4413683` and closed issue #28; the round-2 P2 fix was pushed after that merge and is
+  proposed as [PR #31](https://github.com/rriggs/hermes-agent-a2a-async-plugin/pull/31).
+  Pushed through `2674026`; the round-3 replay fix and its status docs are on the branch.
 - Change: schema 12 adds `a2a_tasks.status_updated_at`. `TaskStore.create`, `set_state`,
   `complete`, and `defer` record it; `to_task()` renders it; the ownership transaction and
   `abandon()` stamp their direct SQL writes; the v11 to v12 migration backfills terminal rows
   from `completed_at` and the rest from `created_at`. Recovery coerces every lifecycle
   timestamp candidate with one bounded helper, so a text value in a REAL column falls through
-  to `created_at` instead of aborting store startup. SSE replay of an already-terminal row
-  carries the recorded time; live events keep the clock. Plugin version 0.6.2.
-- Review: Amy reviewed `f8c370c` and returned REQUEST CHANGES with one P1: a malformed legacy
-  `completed_at` aborted `TaskStore` construction for every row. Reproduced with a v11 store
-  holding one text timestamp beside a healthy row; fixed at `66dc5e6` with a regression test
-  that fails on `f8c370c`. Re-review pending.
-- Verification (tree at `66dc5e6`): host suite 506 passed, 3 skipped; clean-export container
-  suite 507 passed, 2 skipped with all three `a2a-sdk` interoperability tests; TUI delivery
+  to `created_at` instead of aborting store startup. Snapshot, terminal-stream, and subscribe
+  replays share `stored_status_epoch()`; when no candidate is usable the status timestamp is
+  omitted rather than filled with the clock, while live transitions still stamp now. SSE replay
+  of an already-terminal row carries the recorded time; live events keep the clock. Plugin
+  version 0.6.2.
+- Review: Amy reviewed `f8c370c` (round 1), `4413683` (round 2), and `13b99e9` (round 3).
+  Round 1 P1: a malformed legacy `completed_at` aborted `TaskStore` construction; fixed at
+  `66dc5e6`. Round 2 P2: `inf` and out-of-range legacy timestamps were selected ahead of a
+  valid `created_at`, so the render fell back to the clock on every read; fixed at `d2be900`.
+  Round 3 P2: `SubscribeToTask` and an already-terminal `message/stream` still stamped the
+  clock when no stored time was usable; fixed at `2674026` with a regression covering the
+  snapshot and subscribe replay. Re-review pending.
+- Verification (tree at `2674026`): host suite 508 passed, 3 skipped; clean-export container
+  suite 509 passed, 2 skipped with all three `a2a-sdk` interoperability tests; TUI delivery
   E2E PASS; classic CLI refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows).
   Migration probe on a copy of the live `sven` store (153 rows): user_version 11 to 12,
   `status_updated_at` added, completed rows backfilled from `completed_at`, and the rendered
   timestamp identical across reads one second apart.
-- Next: re-review round 2 pending; merge when the operator says so; deployment is separate.
+- Next: re-review round 4 pending; merge when the operator says so; deployment is separate.
 
 ## Released state: v0.6.1 (2026-11-12)
 

@@ -837,6 +837,28 @@ def test_subscribe_already_terminal_emits_the_persisted_parts(monkeypatch, tmp_p
     assert artifact["artifact"]["parts"] == [expected]
 
 
+def test_subscribe_replay_omits_an_unusable_stored_timestamp(monkeypatch, tmp_path):
+    """Snapshot and subscription agree when no recorded time is usable."""
+    adapter = _adapter_at(monkeypatch, tmp_path)
+    adapter.tasks = protocol.TaskStore(str(tmp_path / "tasks.db"))
+    adapter.tasks.create("task-sub", "ctx-sub", "peer")
+    adapter.tasks.complete("task-sub", protocol.STATE_COMPLETED, "reply")
+    with adapter.tasks._lock:
+        rec = adapter.tasks._tasks["task-sub"]
+        rec["status_updated_at"] = 0.0
+        rec["completed_at"] = float("inf")
+        rec["created_at"] = float("inf")
+    monkeypatch.setattr(adapter, "_sse_headers", lambda handler: None)
+    sink = _SseSink()
+
+    assert "timestamp" not in protocol.TaskStore.to_task(rec)["status"]
+
+    adapter._rpc_tasks_subscribe(sink, "req-sub", {"taskId": "task-sub"})
+
+    status = next(frame["statusUpdate"] for frame in sink.frames() if "statusUpdate" in frame)
+    assert "timestamp" not in status["status"]
+
+
 @pytest.mark.parametrize("expected", _SUBSCRIBE_PARTS, ids=["data", "file"])
 def test_subscribe_live_completion_emits_the_persisted_parts(monkeypatch, tmp_path, expected):
     """A live subscription picks up parts persisted by the completing writer."""

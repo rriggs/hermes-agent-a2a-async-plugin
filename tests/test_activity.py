@@ -9,6 +9,7 @@ functions with ``root=tmp_path``; no test writes through the layer.
 from __future__ import annotations
 
 import importlib.util
+import asyncio
 import json
 import sqlite3
 import time
@@ -265,6 +266,12 @@ def _snapshot(path: Path) -> tuple:
         return tuple(counts)
 
 
+def test_activity_layer_has_no_network_client():
+    source = (Path(__file__).resolve().parents[1] / "a2a_async_plugin" / "activity.py").read_text(encoding="utf-8")
+    for forbidden in ("urllib.request", "http.client", "import requests", "import aiohttp", "import httpx"):
+        assert forbidden not in source
+
+
 def test_dashboard_manifest_and_routes_are_get_only():
     pytest.importorskip("fastapi")
     repo = Path(__file__).resolve().parents[1]
@@ -284,6 +291,9 @@ def test_dashboard_manifest_and_routes_are_get_only():
     for route in module.router.routes:
         methods |= set(route.methods or ())
         paths.add(route.path)
+        endpoint = getattr(route, "endpoint", None)
+        if endpoint is not None:
+            assert not asyncio.iscoroutinefunction(endpoint), route.path
     assert methods <= {"GET"}, methods
     assert {"/overview", "/tasks", "/tasks/{task_id}", "/tasks/{task_id}/notes", "/watches"} <= paths
 

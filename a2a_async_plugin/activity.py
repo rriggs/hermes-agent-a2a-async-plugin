@@ -95,10 +95,20 @@ def parse_window(window: Optional[str]) -> float:
 
 def _load_yaml(path: Path) -> dict[str, Any]:
     try:
-        import yaml  # type: ignore
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    try:
+        from hermes_yaml import safe_load as _safe_load  # type: ignore
+    except Exception:
+        try:
+            import yaml as _yaml  # type: ignore
 
-        with open(path, encoding="utf-8-sig") as handle:
-            data = yaml.safe_load(handle) or {}
+            _safe_load = _yaml.safe_load
+        except Exception:
+            return {}
+    try:
+        data = _safe_load(text) or {}
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}

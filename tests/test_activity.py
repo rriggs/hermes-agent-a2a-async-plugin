@@ -9,7 +9,7 @@ functions with ``root=tmp_path``; no test writes through the layer.
 from __future__ import annotations
 
 import importlib.util
-import asyncio
+import inspect
 import json
 import sqlite3
 import time
@@ -293,7 +293,7 @@ def test_dashboard_manifest_and_routes_are_get_only():
         paths.add(route.path)
         endpoint = getattr(route, "endpoint", None)
         if endpoint is not None:
-            assert not asyncio.iscoroutinefunction(endpoint), route.path
+            assert not inspect.iscoroutinefunction(endpoint), route.path
     assert methods <= {"GET"}, methods
     assert {"/overview", "/tasks", "/tasks/{task_id}", "/tasks/{task_id}/notes", "/watches"} <= paths
 
@@ -301,10 +301,20 @@ def test_dashboard_manifest_and_routes_are_get_only():
     from fastapi.testclient import TestClient
 
     module.activity.overview = lambda window: {"items": [], "total": 0, "window": window}
-    module.activity.task_detail = lambda task_id, profile: None
+    seen: dict = {}
+
+    def _detail(task_id, profile):
+        seen.update({"task_id": task_id, "profile": profile})
+        return None
+
+    module.activity.task_detail = _detail
     app = FastAPI()
     app.include_router(module.router)
     client = TestClient(app)
     assert client.get("/overview?window=24h").json()["window"] == "24h"
     assert client.post("/overview").status_code == 405
-    assert client.get("/tasks/task-x?profile=alpha").status_code == 404
+    # The dashboard reserves ``profile`` for its own plugin-host scope. The
+    # cross-profile selector must be a different parameter, or a secondary
+    # profile request is refused before the handler runs.
+    assert client.get("/tasks/task-x?profile=sven&task_profile=alpha").status_code == 404
+    assert seen == {"task_id": "task-x", "profile": "alpha"}

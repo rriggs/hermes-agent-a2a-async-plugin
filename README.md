@@ -165,10 +165,12 @@ Every route is GET-only and opens each profile's `a2a_tasks.db` with `mode=ro`. 
 | Endpoint | Returns |
 |---|---|
 | `GET /overview?window=24h` | One row per configured local profile: state, direction, task counts, watches, oldest open task, last activity |
-| `GET /tasks?profile=&peer=&direction=&state=&window=&limit=` | Task rows; defaults to 24 h plus all non-terminal |
-| `GET /tasks/{task_id}?profile=` | Task row, notes, conversation, output, session reference, and trace availability |
-| `GET /tasks/{task_id}/notes?profile=` | Persisted progress notes and results |
-| `GET /watches?profile=` | Active watches with per-item state, next poll, errors, and queued publications |
+| `GET /tasks?task_profile=&peer=&direction=&state=&window=&limit=` | Task rows; defaults to 24 h plus all non-terminal |
+| `GET /tasks/{task_id}?task_profile=` | Task row, notes, conversation, output, session reference, and trace availability |
+| `GET /tasks/{task_id}/notes?task_profile=` | Persisted progress notes and results |
+| `GET /watches?task_profile=` | Active watches with per-item state, next poll, errors, and queued publications |
+
+`profile` is reserved by the dashboard for its own plugin-host scope, so the cross-profile selector is `task_profile`; an empty value means every configured profile.
 
 The shared data layer is `a2a_async_plugin/activity.py`; a future `hermes a2a-tasks monitor` TUI reuses it.
 

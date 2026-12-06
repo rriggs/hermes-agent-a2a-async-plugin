@@ -263,7 +263,7 @@
       const q = new URLSearchParams();
       q.set("window", window);
       q.set("limit", "300");
-      q.set("profile", filters.profile || "");
+      q.set("task_profile", filters.profile || "");
       ["peer", "direction", "state"].forEach(function (k) { if (filters[k]) q.set(k, filters[k]); });
       return SDK.fetchJSON(API + "/tasks?" + q.toString())
         .then(function (data) { setTasks(data); })
@@ -271,7 +271,7 @@
     }, [window, filters]);
 
     const loadWatches = useCallback(function () {
-      return SDK.fetchJSON(API + "/watches?profile=")
+      return SDK.fetchJSON(API + "/watches?task_profile=")
         .then(function (data) { setWatches(data); })
         .catch(function (e) { setError(String(e && e.message ? e.message : e)); });
     }, []);
@@ -293,7 +293,7 @@
       setDetail(null);
       setSession([]);
       setLoadingSession(true);
-      SDK.fetchJSON(API + "/tasks/" + encodeURIComponent(task.task_id) + "?profile=" + encodeURIComponent(task.profile))
+      SDK.fetchJSON(API + "/tasks/" + encodeURIComponent(task.task_id) + "?task_profile=" + encodeURIComponent(task.profile))
         .then(function (data) {
           setDetail(data);
           if (data.session && data.session.id) {

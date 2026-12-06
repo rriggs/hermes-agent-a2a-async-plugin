@@ -33,7 +33,7 @@ def overview(window: str = Query("24h", description="1h, 24h, 7d, 30d, or all"))
 
 @router.get("/tasks")
 def tasks(
-    profile: Optional[str] = Query(None),
+    task_profile: Optional[str] = Query(None, description="Filter to one local profile; empty means all"),
     peer: Optional[str] = Query(None),
     direction: Optional[str] = Query(None, pattern="^(inbound|outbound)?$"),
     state: Optional[str] = Query(None),
@@ -42,7 +42,7 @@ def tasks(
 ):
     try:
         return activity.list_tasks(
-            profile=profile or None,
+            profile=task_profile or None,
             peer=peer or None,
             direction=direction or None,
             state=state or None,
@@ -54,9 +54,9 @@ def tasks(
 
 
 @router.get("/tasks/{task_id}")
-def task_detail(task_id: str, profile: str = Query(..., min_length=1)):
+def task_detail(task_id: str, task_profile: str = Query(..., min_length=1)):
     try:
-        item = activity.task_detail(task_id, profile)
+        item = activity.task_detail(task_id, task_profile)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=type(exc).__name__) from exc
     if item is None:
@@ -65,19 +65,19 @@ def task_detail(task_id: str, profile: str = Query(..., min_length=1)):
 
 
 @router.get("/tasks/{task_id}/notes")
-def task_notes(task_id: str, profile: str = Query(..., min_length=1)):
+def task_notes(task_id: str, task_profile: str = Query(..., min_length=1)):
     try:
-        notes = activity.task_notes(task_id, profile)
+        notes = activity.task_notes(task_id, task_profile)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=type(exc).__name__) from exc
     if notes is None:
         raise HTTPException(status_code=404, detail="task not found in that profile")
-    return {"task_id": task_id, "profile": profile, "items": notes, "total": len(notes)}
+    return {"task_id": task_id, "profile": task_profile, "items": notes, "total": len(notes)}
 
 
 @router.get("/watches")
-def watches(profile: Optional[str] = Query(None)):
+def watches(task_profile: Optional[str] = Query(None, description="Filter to one local profile; empty means all")):
     try:
-        return activity.list_watches(profile or None)
+        return activity.list_watches(task_profile or None)
     except Exception as exc:
         return {"items": [], "total": 0, "error": type(exc).__name__}

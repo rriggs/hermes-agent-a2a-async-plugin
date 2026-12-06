@@ -5,7 +5,23 @@ Owner: Sven
 Repository: https://github.com/rriggs/hermes-agent-a2a-async-plugin.git
 Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-plugin
 
-## Issue #28 work (current, 2026-11-30)
+## Issue #29 dashboard (current, 2026-12-05)
+
+- Issue: [#29](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/29) — a read-only,
+  web-first A2A activity view over local profile stores.
+- Branch: `feat/29-a2a-activity-dashboard`, cut from `main` at `81fd60d` (the `v0.6.2` tag points
+  at `e548d0a`). Plugin version is `0.7.0` on this branch.
+- Change: `a2a_async_plugin/activity.py` is the shared read-only layer (profile discovery, overview
+  counts, task list/detail, notes, conversation, inbound session lookup, active watches). Every
+  connection uses `mode=ro` and `PRAGMA query_only=ON`; no HTTP client, no peer RPC. `dashboard/`
+  adds the manifest, a GET-only FastAPI router under `/api/plugins/a2a-async/`, and a plain IIFE
+  tab at `/a2a` with overview, tasks, a merged task timeline, and watches. Inbound traces come
+  from the dashboard's existing `/api/sessions/{id}/messages` projection; an outbound task says
+  the peer's reasoning and tool calls are not exported.
+- Verification: pending.
+- Next: run the gates, commit, open the PR, then request review.
+
+## Issue #28 work (released in v0.6.2, 2026-12-04)
 
 - Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
@@ -41,8 +57,9 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   the live `sven` store (153 rows): user_version 11 to 12, `status_updated_at` added, completed
   rows backfilled from `completed_at`, and the rendered timestamp identical across reads one
   second apart.
-- Next: tag `v0.6.2` on `e548d0a` and deploy to the 23 gateway copies, then verify each reports
-  0.6.2. Optional: correct the replay-surface sentence in the merged PR #31 description.
+- Next: released. `v0.6.2` is tagged on `e548d0a`; `main` is `81fd60d` with the post-merge docs.
+  All 23 copies (17 diamond, 5 emerald, 1 hai) are staged at 0.6.2 and validate; the gateways still
+  report 0.6.1 until their restarts land. Alex was offline and is not part of the 23.
 
 ## Released state: v0.6.1 (2026-11-12)
 

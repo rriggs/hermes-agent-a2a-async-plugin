@@ -1,0 +1,12 @@
+{
+  "name": "a2a-async",
+  "label": "A2A",
+  "description": "Cross-profile A2A activity: tasks, progress notes, traces, and background watches. Read-only, local gateway only.",
+  "icon": "Activity",
+  "version": "0.7.0",
+  "tab": { "path": "/a2a", "position": "after:sessions" },
+  "slots": [],
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}

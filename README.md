@@ -150,6 +150,28 @@ transaction with the same cleanup for the previous owner. Both require `--yes`; 
 shell command prompts on a TTY and refuses when non-interactive. Neither command needs a running
 gateway. This is how an operator clears a stuck owner without taking over the session that holds it.
 
+## Dashboard
+
+The plugin ships a read-only A2A tab for the Hermes web dashboard. It lists every local profile with `a2a-async` enabled and `a2a_agents` configured, then shows active tasks, direction, progress notes, background watches, and a merged task timeline. An inbound task links to that profile's session transcript for reasoning and tool calls; an outbound task says clearly that the peer's reasoning and tool calls are not exported over A2A.
+
+The tab is served from `dashboard/` and appears at `/a2a` while the plugin is enabled for the requesting profile. No frontend build step is needed. When the plugin is installed while the dashboard is running, rescan or restart the dashboard:
+
+```bash
+curl -s http://127.0.0.1:9119/api/dashboard/plugins/rescan
+```
+
+Every route is GET-only and opens each profile's `a2a_tasks.db` with `mode=ro`. There is no peer RPC and no write. Endpoints, mounted under `/api/plugins/a2a-async/`:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /overview?window=24h` | One row per configured local profile: state, direction, task counts, watches, oldest open task, last activity |
+| `GET /tasks?profile=&peer=&direction=&state=&window=&limit=` | Task rows; defaults to 24 h plus all non-terminal |
+| `GET /tasks/{task_id}?profile=` | Task row, notes, conversation, output, session reference, and trace availability |
+| `GET /tasks/{task_id}/notes?profile=` | Persisted progress notes and results |
+| `GET /watches?profile=` | Active watches with per-item state, next poll, errors, and queued publications |
+
+The shared data layer is `a2a_async_plugin/activity.py`; a future `hermes a2a-tasks monitor` TUI reuses it.
+
 ## Background awaits
 
 `a2a_await(background=true)` returns immediately with a `watch_id`. The watch persists in the
@@ -335,7 +357,7 @@ hermes-agent-a2a-async-plugin
          shared `a2a` toolset
 ```
 
-The plugin uses the stdlib HTTP transport and the A2A JSON-RPC protocol. It has no third-party runtime dependency.
+The agent-side package uses the stdlib HTTP transport and the A2A JSON-RPC protocol, with no third-party runtime dependency. The optional dashboard backend uses the FastAPI already installed by `hermes dashboard`.
 
 ## Files
 
@@ -350,9 +372,15 @@ The plugin uses the stdlib HTTP transport and the A2A JSON-RPC protocol. It has 
 | `a2a_async_plugin/task_admin.py` | Operator CLI and slash commands for task ownership |
 | `a2a_async_plugin/watches.py` | Background watch manager: polling, leases, completion publishing |
 | `a2a_async_plugin/security.py` | Inbound authentication, bind safety, outbound redaction, and audit helpers |
+| `a2a_async_plugin/activity.py` | Read-only cross-profile activity layer: profile discovery, overview counts, task list/detail, notes, conversation, session lookup, watches |
+| `dashboard/manifest.json` | Dashboard plugin manifest: A2A tab at `/a2a`, no build step |
+| `dashboard/plugin_api.py` | GET-only dashboard router mounted at `/api/plugins/a2a-async/` |
+| `dashboard/dist/index.js` | Plain IIFE dashboard bundle: overview, tasks, task timeline, watches |
+| `dashboard/dist/style.css` | Dashboard tab styles |
 | `tests/test_inbound_files.py` | Regression tests for inbound file parts, safe URL downloads, and request limits |
 | `tests/test_outbound_parts.py` | Regression tests for negotiated DataPart/FilePart replies and persistence |
 | `tests/test_status_timestamp.py` | Regression tests for `Task.status.timestamp` recording, reads, migration, and ownership transitions |
+| `tests/test_activity.py` | Read-only activity-layer and dashboard-route contract tests |
 
 ## Development
 

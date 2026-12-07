@@ -18,8 +18,8 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   tab at `/a2a` with overview, tasks, a merged task timeline, and watches. Inbound traces come
   from the dashboard's existing `/api/sessions/{id}/messages` projection; an outbound task says
   the peer's reasoning and tool calls are not exported.
-- Verification (tree at `4d0c850`): host suite 522 passed, 4 skipped; clean-export container suite
-  524 passed, 2 skipped with all three `a2a-sdk` interoperability tests, and `plugins
+- Verification (tree at `d99b1a9`): host suite 525 passed, 4 skipped; clean-export container suite
+  527 passed, 2 skipped with all three `a2a-sdk` interoperability tests, and `plugins
   validate`/`doctor` on the export. TUI delivery E2E PASS; classic CLI refusal E2E PASS
   (`refused=true`, 0 peer polls, 0 watch rows). `node --check` on the bundle.
 - Browser smoke on a scratch dashboard at 1280px: the overview rendered 17 profiles, clicking a
@@ -30,14 +30,19 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
 - Review round 1 (Amy, `af2047f`): two high findings (profile-home containment and the
   conversation filename/containment mismatch) and six medium findings (absolute home disclosure,
   activity-only window, capped counts, watch poll eligibility, detail projections, and missing
-  read-only/window test pins). All are addressed in `4d0c850`; the activity suite is now 15 tests,
-  including an old-schema reader, a symlinked profile, a dotted context, a traversal context, a
-  recent-completion window boundary, 1,001-row counts, and a content-hash read-only check.
+  read-only/window test pins). Fixed in `4d0c850`; the activity suite is now 18 tests.
+- Review round 2 (Amy, `9f8e0ec`): one high (the store files themselves were not containment
+  checked) and two medium (the `next_poll_at=0` due-now sentinel was dropped, and the per-profile
+  `LIMIT` preceded the message-aware sort). Fixed in `d99b1a9`: stores must resolve directly under
+  the profile home; zero is preserved as due-now while paused/expiring watches show no poll time;
+  the message key is in the SQL order before the limit. Tests now give each window timestamp its
+  own fixture, cover store-file and conversation-file symlinks, the due-now and paused watch
+  cases, and a limit=1 message-aware case.
 - Performance after the change: overview 399 ms over 17 profiles; all-window task list 185 ms over
   2,079 rows.
 - Note: the repo `.gitignore` excludes `dist/`; `dashboard/dist/*` is force-added and verified in
   the clean export.
-- Next: push the review fixes, update PR #32, and request review round 2.
+- Next: push the round-2 fixes, update PR #32, and request review round 3.
 
 ## Issue #28 work (released in v0.6.2, 2026-12-04)
 

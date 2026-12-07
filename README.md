@@ -154,18 +154,20 @@ gateway. This is how an operator clears a stuck owner without taking over the se
 
 The plugin ships a read-only A2A tab for the Hermes web dashboard. It lists every local profile with `a2a-async` enabled and `a2a_agents` configured, then shows active tasks, direction, progress notes, background watches, and a merged task timeline. An inbound task links to that profile's session transcript for reasoning and tool calls; an outbound task says clearly that the peer's reasoning and tool calls are not exported over A2A.
 
+The task window follows activity, not only creation: a task created days ago but completed, updated, or messaged in the last 24 hours is included, and every non-terminal task is always included.
+
 The tab is served from `dashboard/` and appears at `/a2a` while the plugin is enabled for the requesting profile. No frontend build step is needed. When the plugin is installed while the dashboard is running, rescan or restart the dashboard:
 
 ```bash
 curl -s http://127.0.0.1:9119/api/dashboard/plugins/rescan
 ```
 
-Every route is GET-only and opens each profile's `a2a_tasks.db` with `mode=ro`. There is no peer RPC and no write. Endpoints, mounted under `/api/plugins/a2a-async/`:
+Every route is GET-only and opens each profile's `a2a_tasks.db` with `mode=ro`. There is no peer RPC and no write. SQLite may still create `-wal`/`-shm` sidecars when reading an existing WAL database; that is read-side bookkeeping, not a store write. Endpoints, mounted under `/api/plugins/a2a-async/`:
 
 | Endpoint | Returns |
 |---|---|
 | `GET /overview?window=24h` | One row per configured local profile: state, direction, task counts, watches, oldest open task, last activity |
-| `GET /tasks?task_profile=&peer=&direction=&state=&window=&limit=` | Task rows; defaults to 24 h plus all non-terminal |
+| `GET /tasks?task_profile=&peer=&direction=&state=&window=&limit=` | Task rows; defaults to 24 h of activity (created, updated, completed, or messaged) plus all non-terminal |
 | `GET /tasks/{task_id}?task_profile=` | Task row, notes, conversation, output, session reference, and trace availability |
 | `GET /tasks/{task_id}/notes?task_profile=` | Persisted progress notes and results |
 | `GET /watches?task_profile=` | Active watches with per-item state, next poll, errors, and queued publications |

@@ -23,13 +23,21 @@
     if (isNaN(d.getTime())) return "-";
     return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
   }
-  function ago(ts) {
-    if (!ts) return "-";
-    const s = Math.max(0, Date.now() / 1000 - ts);
+  function dur(s) {
+    s = Math.max(0, s);
     if (s < 60) return Math.floor(s) + "s";
     if (s < 3600) return Math.floor(s / 60) + "m";
     if (s < 86400) return Math.floor(s / 3600) + "h";
     return Math.floor(s / 86400) + "d";
+  }
+  function ago(ts) {
+    if (!ts) return "-";
+    return dur(Date.now() / 1000 - ts);
+  }
+  function rel(ts) {
+    if (!ts) return "-";
+    const s = ts - Date.now() / 1000;
+    return s > 0 ? "in " + dur(s) : dur(-s) + " ago";
   }
   function clip(text, n) {
     const s = String(text == null ? "" : text);
@@ -96,7 +104,6 @@
             key: row.profile,
             className: "a2a-row" + (row.state === "active" ? "" : " a2a-row--idle"),
             onClick: function () { props.onPick(row.profile); },
-            title: row.home,
           },
             h("td", { className: "a2a-strong" }, row.profile),
             h("td", null, h("span", { className: row.state === "active" ? "a2a-live" : "a2a-idle" }, row.state)),
@@ -151,17 +158,35 @@
               h("td", null, t.age_seconds == null ? "-" : ago(Date.now() / 1000 - t.age_seconds)),
               h("td", { className: "a2a-dim" }, t.last_note ? clip(t.last_note, 70) : "-"));
           }))),
-      h("div", { className: "a2a-summary" }, (data.total || 0) + " task(s) matched"));
+      h("div", { className: "a2a-summary" }, (data ? data.total || 0 : 0) + " task(s) matched"));
+  }
+
+  function PartList(props) {
+    const parts = props.parts || [];
+    if (!parts.length) return null;
+    return h("div", { className: "a2a-parts" }, parts.map(function (p, i) {
+      let body;
+      let kind = "part";
+      if (typeof p === "string") { body = p; kind = "text"; }
+      else if (p && typeof p.text === "string") { body = p.text; kind = "text"; }
+      else if (p && p.data !== undefined) { body = pretty(p.data); kind = "data"; }
+      else if (p && p.file) { body = pretty(p.file); kind = "file"; }
+      else { body = pretty(p); }
+      return h("div", { key: i, className: "a2a-part" },
+        h("div", { className: "a2a-part-kind" }, kind),
+        h("pre", { className: "a2a-part-body" }, body || ""));
+    }));
   }
 
   function Timeline(props) {
     const d = props.detail;
     const rows = [];
     (d.conversation || []).forEach(function (c, i) {
-      const isRequest = c.role === "user" || c.origin === "local";
+      const isRequest = c.role === "user";
+      const source = "conversation" + (c.peer ? " · " + c.peer : "") + (c.origin === "local" ? " · local" : "");
       rows.push({
         key: "c" + i, ts: c.ts || 0, kind: isRequest ? "REQUEST" : "REPLY",
-        body: c.text, src: "conversation" + (c.peer ? " · " + c.peer : ""),
+        body: c.text, src: source,
       });
     });
     (d.notes || []).forEach(function (n, i) {
@@ -182,7 +207,13 @@
         rows.push({ key: "a" + i, ts: ts, kind: "OUTPUT", body: m.content, src: "session" });
       }
     });
-    if (d.output && d.output.text) rows.push({ key: "out", ts: 0, kind: "OUTPUT", body: d.output.text, src: "artifact" });
+    const outTs = d.completed_at || d.last_activity || d.created_at || 0;
+    if (d.output && (d.output.text || (d.output.parts || []).length)) {
+      rows.push({
+        key: "out", ts: outTs, kind: "OUTPUT", body: d.output.text || "",
+        src: "artifact", parts: d.output.parts || [],
+      });
+    }
     const outputText = d.output && d.output.text ? String(d.output.text).trim() : "";
     const deduped = outputText
       ? rows.filter(function (r) {
@@ -198,6 +229,7 @@
         h("div", { className: "a2a-tl-time" }, r.ts ? fmt(r.ts) : "--:--:--"),
         h("div", { className: "a2a-tl-kind" }, r.kind),
         h("pre", { className: "a2a-tl-body" }, r.body || ""),
+        r.parts ? h(PartList, { parts: r.parts }) : null,
         h("div", { className: "a2a-tl-src" }, r.src));
     }));
   }
@@ -219,6 +251,16 @@
       h(Timeline, { detail: d, session: props.session }));
   }
 
+  function WatchItems(props) {
+    const items = props.items || [];
+    if (!items.length) return null;
+    return h("div", { className: "a2a-watch-items" }, items.map(function (item, i) {
+      const state = item.short_state || item.state || "?";
+      const label = item.peer + "/" + item.task_id + " " + state + (item.errors ? " !" + item.errors : "");
+      return h("span", { key: i, className: "a2a-chip a2a-chip--" + String(state).toLowerCase() }, label);
+    }));
+  }
+
   function Watches(props) {
     const data = props.data;
     if (!data) return h("div", { className: "a2a-empty" }, "Loading...");
@@ -232,12 +274,12 @@
           h("td", { className: "a2a-strong" }, w.profile),
           h("td", { className: "a2a-mono" }, w.watch_id),
           h("td", null, w.state),
-          h("td", null, w.item_count + "/" + w.targets),
+          h("td", null, w.item_count + "/" + w.targets, h(WatchItems, { items: w.items })),
           h("td", null, w.errors),
-          h("td", null, w.next_poll_at ? ago(w.next_poll_at) : "-"),
+          h("td", null, rel(w.next_poll_at)),
           h("td", null, w.queued_publications),
           h("td", { className: "a2a-mono a2a-dim" }, w.lease_owner || "-"),
-          h("td", null, w.expires_at ? ago(w.expires_at) : "-"));
+          h("td", null, rel(w.expires_at)));
       })));
   }
 

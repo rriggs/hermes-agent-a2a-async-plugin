@@ -2224,6 +2224,17 @@ def _safe_name(context_id: str) -> str:
     return safe[:120] or "default"
 
 
+def conversation_filename(context_id: str) -> str:
+    """Stable on-disk filename stem for a context.
+
+    The writer and every reader must use this one function. Context ids are
+    generated with dots and other punctuation, so constructing a filename from
+    the raw id drops legitimate conversations; it also leaves a path-traversal
+    hole for a hostile stored id.
+    """
+    return _safe_name(context_id)
+
+
 def persist_message(context_id: str, role: str, text: str, task_id: str = "", peer: str = "",
                     conv_dir: Optional["os.PathLike[str]"] = None) -> None:
     """Append one message to the context's on-disk conversation log.
@@ -2249,7 +2260,7 @@ def persist_message(context_id: str, role: str, text: str, task_id: str = "", pe
             # replay path distinguish them from legacy records written
             # before the peer field existed (review finding 1).
             rec["origin"] = "local"
-        with (d / f"{_safe_name(context_id)}.jsonl").open("a", encoding="utf-8") as fh:
+        with (d / f"{conversation_filename(context_id)}.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:
         pass
@@ -2261,7 +2272,7 @@ def load_conversation(context_id: str, limit: int = 50, conv_dir: Optional["os.P
     ``conv_dir`` (issue #3): caller's resolved conversation dir override.
     """
     base = Path(conv_dir) if conv_dir is not None else _conv_dir()
-    path = base / f"{_safe_name(context_id)}.jsonl"
+    path = base / f"{conversation_filename(context_id)}.jsonl"
     if not path.exists():
         return []
     out: list[dict] = []

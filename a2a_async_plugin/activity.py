@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from urllib.parse import quote
 
+from .protocol import conversation_filename
+
 TERMINAL_STATES = frozenset({
     "TASK_STATE_COMPLETED",
     "TASK_STATE_FAILED",
@@ -36,7 +38,9 @@ TERMINAL_STATES = frozenset({
 })
 WORKING_STATES = frozenset({"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"})
 QUEUED_STATES = frozenset({"TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"})
+FAILED_STATES = frozenset({"TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"})
 ACTIVE_WATCH_STATES = ("active", "expiring", "paused")
+WATCH_ITEM_SKIP_STATES = frozenset({"done", "paused", "unwatched"})
 DEFAULT_WINDOW = "24h"
 MAX_TASKS = 1000
 MAX_TEXT = 100_000
@@ -138,12 +142,22 @@ def _profile_refs(root: Path) -> list[ProfileRef]:
                     candidates.append((child.name, child))
     seen: set[Path] = set()
     refs: list[ProfileRef] = []
+    root_home = root.resolve()
     for name, home in candidates:
         home = Path(home).expanduser()
-        if home in seen or not home.is_dir():
+        try:
+            resolved = home.resolve()
+        except OSError:
             continue
-        seen.add(home)
-        cfg = _load_yaml(home / "config.yaml")
+        # A profile directory can be a symlink to another root. Only homes
+        # contained by the selected Hermes root are local to this view; an
+        # outside home may belong to another UID and is out of scope.
+        if not resolved.is_relative_to(root_home):
+            continue
+        if resolved in seen or not resolved.is_dir():
+            continue
+        seen.add(resolved)
+        cfg = _load_yaml(resolved / "config.yaml")
         plugins = cfg.get("plugins")
         if not isinstance(plugins, dict):
             plugins = {}
@@ -155,7 +169,7 @@ def _profile_refs(root: Path) -> list[ProfileRef]:
         agents = cfg.get("a2a_agents")
         configured = isinstance(agents, (dict, list)) and bool(agents)
         if enabled and configured:
-            refs.append(ProfileRef(name=name, home=home))
+            refs.append(ProfileRef(name=name, home=resolved))
     return refs
 
 
@@ -187,6 +201,13 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
         return {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})")}
     except sqlite3.Error:
         return set()
+
+
+def _has_messages(conn: sqlite3.Connection) -> bool:
+    if not _table_exists(conn, "a2a_task_messages"):
+        return False
+    columns = _columns(conn, "a2a_task_messages")
+    return {"task_id", "text", "created_at"} <= columns
 
 
 def _num(value: Any) -> Optional[float]:
@@ -253,12 +274,46 @@ def _task_row(row: sqlite3.Row, now: float) -> dict[str, Any]:
     }
 
 
-def _scope_clause(cutoff: float) -> tuple[str, list[Any]]:
+def _activity_expr(columns: set[str], alias: str = "t") -> str:
+    parts = [
+        f"COALESCE({alias}.{name}, 0)"
+        for name in ("completed_at", "status_updated_at", "deferred_at")
+        if name in columns
+    ]
+    parts.append(f"COALESCE({alias}.created_at, 0)")
+    return "MAX(" + ", ".join(parts) + ")"
+
+
+def _scope_clause(
+    columns: set[str],
+    cutoff: float,
+    *,
+    alias: str = "t",
+    has_messages: bool = False,
+) -> tuple[str, list[Any]]:
+    """Tasks created, updated, completed, or messaged inside the window.
+
+    Non-terminal work is always in scope, however old. A task created three
+    days ago but completed a minute ago is recent activity, so the window is
+    applied to every stored activity timestamp, not only to ``created_at``.
+    """
     placeholders = ",".join("?" for _ in TERMINAL_STATES)
-    return (
-        f"(created_at >= ? OR state NOT IN ({placeholders}))",
-        [cutoff, *sorted(TERMINAL_STATES)],
-    )
+    terms = [
+        f"COALESCE({alias}.created_at, 0) >= ?",
+        f"{alias}.state NOT IN ({placeholders})",
+    ]
+    params: list[Any] = [cutoff, *sorted(TERMINAL_STATES)]
+    for name in ("completed_at", "status_updated_at", "deferred_at"):
+        if name in columns:
+            terms.append(f"COALESCE({alias}.{name}, 0) >= ?")
+            params.append(cutoff)
+    if has_messages:
+        terms.append(
+            f"EXISTS (SELECT 1 FROM a2a_task_messages m "
+            f"WHERE m.task_id = {alias}.task_id AND COALESCE(m.created_at, 0) >= ?)"
+        )
+        params.append(cutoff)
+    return "(" + " OR ".join(terms) + ")", params
 
 
 def _task_rows(
@@ -275,7 +330,8 @@ def _task_rows(
     if not _table_exists(conn, "a2a_tasks"):
         return []
     columns = _columns(conn, "a2a_tasks")
-    clause, params = _scope_clause(cutoff)
+    has_messages = _has_messages(conn)
+    clause, params = _scope_clause(columns, cutoff, has_messages=has_messages)
     where = [clause]
     if peer:
         where.append("peer = ?")
@@ -287,17 +343,19 @@ def _task_rows(
         where.append("state = ?")
         params.append(state)
     last_note = ""
-    if _table_exists(conn, "a2a_task_messages"):
+    if has_messages:
         last_note = (
             ", (SELECT substr(m.text, 1, 240) FROM a2a_task_messages m "
             "WHERE m.task_id = t.task_id ORDER BY m.created_at DESC LIMIT 1) AS last_note"
+            ", (SELECT MAX(m.created_at) FROM a2a_task_messages m "
+            "WHERE m.task_id = t.task_id) AS last_note_at"
         )
     order_placeholders = ",".join("?" for _ in TERMINAL_STATES)
     sql = (
         f"SELECT {_select_list(columns, _TASK_COLUMNS)}{last_note} "
         f"FROM a2a_tasks t WHERE {' AND '.join(where)} "
         f"ORDER BY CASE WHEN state IN ({order_placeholders}) THEN 1 ELSE 0 END, "
-        "COALESCE(completed_at, status_updated_at, created_at) DESC LIMIT ?"
+        f"{_activity_expr(columns, 't')} DESC LIMIT ?"
     )
     params.extend(sorted(TERMINAL_STATES))
     params.append(max(1, min(int(limit), MAX_TASKS)))
@@ -309,14 +367,48 @@ def _task_rows(
             item["last_note"] = row["last_note"]
         except (IndexError, KeyError):
             item["last_note"] = None
+        try:
+            note_at = _num(row["last_note_at"])
+        except (IndexError, KeyError):
+            note_at = None
+        if note_at and (not item["last_activity"] or note_at > item["last_activity"]):
+            item["last_activity"] = note_at
+            item["last_activity_iso"] = _iso(note_at)
         out.append(item)
     return out
+
+
+def _count_tasks(
+    conn: sqlite3.Connection,
+    columns: set[str],
+    cutoff: float,
+    *,
+    peer: Optional[str] = None,
+    direction: Optional[str] = None,
+    state: Optional[str] = None,
+) -> int:
+    clause, params = _scope_clause(
+        columns, cutoff, has_messages=_has_messages(conn)
+    )
+    where = [clause]
+    if peer:
+        where.append("peer = ?")
+        params.append(peer)
+    if direction:
+        where.append("direction = ?")
+        params.append(direction)
+    if state:
+        where.append("state = ?")
+        params.append(state)
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM a2a_tasks t WHERE {' AND '.join(where)}", params
+    ).fetchone()
+    return int(row["n"] if row else 0)
 
 
 def _overview_profile(ref: ProfileRef, cutoff: float, now: float) -> dict[str, Any]:
     base = {
         "profile": ref.name,
-        "home": str(ref.home),
         "db_present": ref.db_path.is_file(),
         "state": "inactive",
         "direction": "-",
@@ -337,43 +429,6 @@ def _overview_profile(ref: ProfileRef, cutoff: float, now: float) -> dict[str, A
     except sqlite3.Error:
         return base
     try:
-        tasks = _task_rows(conn, cutoff, limit=MAX_TASKS, now=now)
-        base["task_count"] = len(tasks)
-        if tasks:
-            directions = {t["direction"] for t in tasks}
-            base["direction"] = (
-                "in+out" if {"inbound", "outbound"} <= directions
-                else "in" if "inbound" in directions
-                else "out" if "outbound" in directions
-                else "-"
-            )
-            base["state"] = "active"
-            base["working"] = sum(1 for t in tasks if t["state"] in WORKING_STATES)
-            base["queued"] = sum(1 for t in tasks if t["state"] in QUEUED_STATES)
-            base["done"] = sum(
-                1 for t in tasks
-                if t["state"] == "TASK_STATE_COMPLETED"
-                and (t["completed_at"] or t["created_at"] or 0) >= cutoff
-            )
-            base["failed"] = sum(
-                1 for t in tasks
-                if t["state"] in {"TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"}
-                and (t["completed_at"] or t["created_at"] or 0) >= cutoff
-            )
-            open_tasks = [t for t in tasks if not t["terminal"] and t["created_at"]]
-            if open_tasks:
-                base["oldest_age_seconds"] = _age(min(t["created_at"] for t in open_tasks), now)
-            activity = max((t["last_activity"] or 0) for t in tasks)
-        else:
-            activity = 0
-        if _table_exists(conn, "a2a_task_messages"):
-            row = conn.execute(
-                "SELECT MAX(created_at) AS latest FROM a2a_task_messages WHERE created_at >= ?",
-                (cutoff,),
-            ).fetchone()
-            latest = _num(row["latest"] if row else None)
-            if latest:
-                activity = max(activity, latest)
         if _table_exists(conn, "a2a_watches"):
             placeholders = ",".join("?" for _ in ACTIVE_WATCH_STATES)
             row = conn.execute(
@@ -381,9 +436,71 @@ def _overview_profile(ref: ProfileRef, cutoff: float, now: float) -> dict[str, A
                 ACTIVE_WATCH_STATES,
             ).fetchone()
             base["watches"] = int(row["n"] if row else 0)
-        if activity:
-            base["last_activity"] = activity
-            base["last_activity_iso"] = _iso(activity)
+        if not _table_exists(conn, "a2a_tasks"):
+            return base
+        columns = _columns(conn, "a2a_tasks")
+        has_messages = _has_messages(conn)
+        clause, scope_params = _scope_clause(columns, cutoff, has_messages=has_messages)
+        activity = _activity_expr(columns, "t")
+        work_ph = ",".join("?" for _ in WORKING_STATES)
+        queue_ph = ",".join("?" for _ in QUEUED_STATES)
+        failed_ph = ",".join("?" for _ in FAILED_STATES)
+        terminal_ph = ",".join("?" for _ in TERMINAL_STATES)
+        sql = (
+            "SELECT COUNT(*) AS total, "
+            f"COALESCE(SUM(CASE WHEN t.state IN ({work_ph}) THEN 1 ELSE 0 END), 0) AS working, "
+            f"COALESCE(SUM(CASE WHEN t.state IN ({queue_ph}) THEN 1 ELSE 0 END), 0) AS queued, "
+            f"COALESCE(SUM(CASE WHEN t.state = 'TASK_STATE_COMPLETED' AND {activity} >= ? "
+            "THEN 1 ELSE 0 END), 0) AS done, "
+            f"COALESCE(SUM(CASE WHEN t.state IN ({failed_ph}) AND {activity} >= ? "
+            "THEN 1 ELSE 0 END), 0) AS failed, "
+            f"MIN(CASE WHEN t.state NOT IN ({terminal_ph}) THEN COALESCE(t.created_at, 0) END) "
+            "AS oldest_open, "
+            f"MAX({activity}) AS last_activity, "
+            "GROUP_CONCAT(DISTINCT t.direction) AS directions "
+            f"FROM a2a_tasks t WHERE {clause}"
+        )
+        select_params: list[Any] = [
+            *sorted(WORKING_STATES),
+            *sorted(QUEUED_STATES),
+            cutoff,
+            *sorted(FAILED_STATES),
+            cutoff,
+            *sorted(TERMINAL_STATES),
+        ]
+        row = conn.execute(sql, select_params + scope_params).fetchone()
+        if row is not None:
+            base["task_count"] = int(row["total"] or 0)
+            base["working"] = int(row["working"] or 0)
+            base["queued"] = int(row["queued"] or 0)
+            base["done"] = int(row["done"] or 0)
+            base["failed"] = int(row["failed"] or 0)
+            directions = {part for part in str(row["directions"] or "").split(",") if part}
+            base["direction"] = (
+                "in+out" if {"inbound", "outbound"} <= directions
+                else "in" if "inbound" in directions
+                else "out" if "outbound" in directions
+                else "-"
+            )
+            oldest = _num(row["oldest_open"])
+            if oldest:
+                base["oldest_age_seconds"] = _age(oldest, now)
+            latest = _num(row["last_activity"]) or 0
+        else:
+            latest = 0
+        if has_messages:
+            row = conn.execute(
+                "SELECT MAX(created_at) AS latest FROM a2a_task_messages WHERE created_at >= ?",
+                (cutoff,),
+            ).fetchone()
+            message_latest = _num(row["latest"] if row else None)
+            if message_latest:
+                latest = max(latest, message_latest)
+        if base["task_count"] or (latest and latest >= cutoff):
+            base["state"] = "active"
+        if latest:
+            base["last_activity"] = latest
+            base["last_activity_iso"] = _iso(latest)
     except sqlite3.Error:
         pass
     finally:
@@ -438,6 +555,7 @@ def list_tasks(
     if profile:
         refs = [ref for ref in refs if ref.name == profile]
     items: list[dict[str, Any]] = []
+    total = 0
     for ref in refs:
         if not ref.db_path.is_file():
             continue
@@ -446,6 +564,11 @@ def list_tasks(
         except sqlite3.Error:
             continue
         try:
+            if _table_exists(conn, "a2a_tasks"):
+                columns = _columns(conn, "a2a_tasks")
+                total += _count_tasks(
+                    conn, columns, cutoff, peer=peer, direction=direction, state=state
+                )
             for item in _task_rows(
                 conn, cutoff, peer=peer, direction=direction, state=state,
                 limit=limit, now=current,
@@ -463,7 +586,7 @@ def list_tasks(
         "generated_iso": _iso(current),
         "profile": profile,
         "items": items[: max(1, min(int(limit), MAX_TASKS))],
-        "total": len(items),
+        "total": total,
     }
 
 
@@ -523,9 +646,11 @@ def _notes(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
     columns = _columns(conn, "a2a_task_messages")
     if "message_id" not in columns or "text" not in columns:
         return []
+    wanted = ("message_id", "kind", "text", "created_at", "delivered_at", "suppressed_at")
+    order = " ORDER BY created_at ASC" if "created_at" in columns else ""
     rows = conn.execute(
-        "SELECT message_id, kind, text, created_at, delivered_at, suppressed_at "
-        "FROM a2a_task_messages WHERE task_id = ? ORDER BY created_at ASC LIMIT 500",
+        f"SELECT {_select_list(columns, wanted)} "
+        f"FROM a2a_task_messages WHERE task_id = ?{order} LIMIT 500",
         (task_id,),
     ).fetchall()
     return [
@@ -564,8 +689,15 @@ def _output(conn: sqlite3.Connection, task_id: str) -> dict[str, Any]:
 def _conversation(ref: ProfileRef, context_id: Optional[str], task_id: str) -> list[dict[str, Any]]:
     if not context_id:
         return []
-    path = ref.conversations_dir / f"{context_id}.jsonl"
-    if not path.is_file():
+    try:
+        home = ref.home.resolve()
+        base = ref.conversations_dir.resolve()
+    except OSError:
+        return []
+    if not base.is_relative_to(home):
+        return []
+    path = (base / f"{conversation_filename(context_id)}.jsonl").resolve()
+    if path.parent != base or not path.is_file():
         return []
     entries: list[dict[str, Any]] = []
     try:
@@ -612,6 +744,10 @@ def _record_time(value: Any) -> float:
     return 0.0
 
 
+def _like_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _session_for(ref: ProfileRef, context_id: Optional[str], direction: Optional[str]) -> Optional[dict[str, Any]]:
     if not context_id or direction != "inbound" or not ref.state_path.is_file():
         return None
@@ -629,8 +765,8 @@ def _session_for(ref: ProfileRef, context_id: Optional[str], direction: Optional
         order = " ORDER BY started_at DESC" if "started_at" in columns else ""
         row = conn.execute(
             f"SELECT {', '.join(wanted)} FROM sessions "
-            f"WHERE session_key LIKE ?{order} LIMIT 1",
-            (f"%:a2a:dm:{context_id}",),
+            f"WHERE session_key LIKE ? ESCAPE '\\'{order} LIMIT 1",
+            (f"%:a2a:dm:{_like_escape(context_id)}",),
         ).fetchone()
         if row is None:
             return None
@@ -726,6 +862,11 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                         (watch["watch_id"],),
                     ).fetchone()
                     queued = int(row["n"] if row else 0)
+                eligible = [
+                    item for item in watch_items
+                    if item["completed_at"] is None
+                    and str(item["state"] or "") not in WATCH_ITEM_SKIP_STATES
+                ]
                 items.append({
                     "profile": ref.name,
                     "watch_id": watch["watch_id"],
@@ -736,7 +877,7 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                     "item_count": len(watch_items),
                     "errors": sum(int(i["errors"] or 0) for i in watch_items),
                     "next_poll_at": min(
-                        (i["next_poll_at"] for i in watch_items if i["next_poll_at"]),
+                        (i["next_poll_at"] for i in eligible if i["next_poll_at"]),
                         default=None,
                     ),
                     "queued_publications": queued,

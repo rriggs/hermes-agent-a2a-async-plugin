@@ -44,11 +44,18 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   resolution failures are treated as an unavailable store across store, home, and conversation
   paths, and a poll time requires an unexpired watch. Tests cover a self-referential store with a
   healthy sibling and an expired active watch; the activity suite is now 19 tests.
+- Review round 4 (Amy, `b408823`): **ACCEPT**. Both round-3 findings are closed; separate probes
+  confirmed a looping `a2a_tasks.db`, `state.db`, conversation file, and profile/root path are all
+  isolated, and the expired-watch check agrees with `WatchStore.due()` before, at, and after
+  expiry. She ran 139 targeted tests on Python 3.12 (all 19 activity tests), the read-only snapshot
+  check, and the GET-only/auth probes: unauthenticated GET 401, authenticated GET 200, POST
+  rejected. No new blocking findings.
 - Performance after the change: overview 399 ms over 17 profiles; all-window task list 185 ms over
   2,079 rows.
 - Note: the repo `.gitignore` excludes `dist/`; `dashboard/dist/*` is force-added and verified in
   the clean export.
-- Next: push the round-3 fixes, update PR #32, and request review round 4.
+- Next: merge PR #32 after operator approval, release 0.7.0, and deploy it. The 0.6.2 activation is
+  still pending the hai/emerald/diamond gateway restarts from the earlier release.
 
 ## Issue #28 work (released in v0.6.2, 2026-12-04)
 

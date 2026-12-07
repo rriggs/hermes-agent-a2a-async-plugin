@@ -18,19 +18,26 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   tab at `/a2a` with overview, tasks, a merged task timeline, and watches. Inbound traces come
   from the dashboard's existing `/api/sessions/{id}/messages` projection; an outbound task says
   the peer's reasoning and tool calls are not exported.
-- Verification (tree at `8804a7e`): host suite 517 passed, 4 skipped; clean-export container suite
-  519 passed, 2 skipped with all three `a2a-sdk` interoperability tests, and `plugins
+- Verification (tree at `4d0c850`): host suite 522 passed, 4 skipped; clean-export container suite
+  524 passed, 2 skipped with all three `a2a-sdk` interoperability tests, and `plugins
   validate`/`doctor` on the export. TUI delivery E2E PASS; classic CLI refusal E2E PASS
-  (`refused=true`, 0 peer polls, 0 watch rows). `node --check` on the bundle. A live dashboard
-  smoke on a scratch port with a real session token: the tab was discovered at `/a2a` with the
-  API declared, the API returned 401 without the token and 200 with it, the outbound detail said
-  the peer trace is not exported, and the inbound detail resolved session
-  `20261129_231757_ed8aa508`, whose transcript returned 166 messages, 63 reasoning rows, 99 tool
-  calls, and 99 tool results. Overview measured 398 ms over 17 profiles; the all-window task
-  query measured 195 ms over 2079 rows.
+  (`refused=true`, 0 peer polls, 0 watch rows). `node --check` on the bundle.
+- Browser smoke on a scratch dashboard at 1280px: the overview rendered 17 profiles, clicking a
+  profile filtered to its two 24 h tasks, an outbound detail showed the REQUEST and the OUTPUT at
+  the stored completion time, and an inbound detail (window `all`) rendered REQUEST, THINK, TOOL,
+  and RESULT rows from the 166-message session plus a structured output part. The first click
+  exposed a null-loading crash in the task summary; it is fixed and the rerun had no page errors.
+- Review round 1 (Amy, `af2047f`): two high findings (profile-home containment and the
+  conversation filename/containment mismatch) and six medium findings (absolute home disclosure,
+  activity-only window, capped counts, watch poll eligibility, detail projections, and missing
+  read-only/window test pins). All are addressed in `4d0c850`; the activity suite is now 15 tests,
+  including an old-schema reader, a symlinked profile, a dotted context, a traversal context, a
+  recent-completion window boundary, 1,001-row counts, and a content-hash read-only check.
+- Performance after the change: overview 399 ms over 17 profiles; all-window task list 185 ms over
+  2,079 rows.
 - Note: the repo `.gitignore` excludes `dist/`; `dashboard/dist/*` is force-added and verified in
   the clean export.
-- Next: commit the docs, open the PR, and request review.
+- Next: push the review fixes, update PR #32, and request review round 2.
 
 ## Issue #28 work (released in v0.6.2, 2026-12-04)
 

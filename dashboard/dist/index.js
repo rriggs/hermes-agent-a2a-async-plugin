@@ -14,6 +14,7 @@
   const React = SDK.React;
   const h = React.createElement;
   const { useState, useEffect, useCallback } = SDK.hooks;
+  const { Button, Select, SelectOption, Input, TabsList, TabsTrigger } = SDK.components;
   const API = "/api/plugins/a2a-async";
 
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
@@ -66,24 +67,29 @@
     return h("div", { className: "a2a-banner" }, props.text);
   }
 
-  function Tabs(props) {
+  function ActivityTabs(props) {
     const items = [["overview", "Overview"], ["tasks", "Tasks"], ["watches", "Watches"]];
-    return h("div", { className: "a2a-tabs" }, items.map(function (item) {
-      return h("button", {
-        key: item[0],
-        className: "a2a-tab" + (props.tab === item[0] ? " a2a-tab--on" : ""),
-        onClick: function () { props.onChange(item[0]); },
-      }, item[1]);
-    }));
+    return h(TabsList, { className: "a2a-tabs", role: "group", "aria-label": "A2A activity views" },
+      items.map(function (item) {
+        const active = props.tab === item[0];
+        return h(TabsTrigger, { key: item[0], value: item[0], active: active,
+          "aria-pressed": active, onClick: function () { props.onChange(item[0]); } }, item[1]);
+      }));
+  }
+
+  function FilterSelect(props) {
+    return h("div", { role: "group", "aria-label": props.label },
+      h(Select, { value: props.value, onValueChange: props.onChange },
+        props.options.map(function (o) { return h(SelectOption, { key: o[0], value: o[0] }, o[1]); })));
   }
 
   function WindowSelect(props) {
-    return h("select", {
-      className: "a2a-input",
+    return h(FilterSelect, {
+      label: "Activity window",
       value: props.value,
-      onChange: function (e) { props.onChange(e.target.value); },
-    }, [["1h", "1 hour"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]]
-      .map(function (o) { return h("option", { key: o[0], value: o[0] }, o[1]); }));
+      onChange: props.onChange,
+      options: [["1h", "1 hour"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]],
+    });
   }
 
   function Overview(props) {
@@ -102,7 +108,7 @@
         h("tbody", null, data.items.map(function (row) {
           return h("tr", {
             key: row.profile,
-            className: "a2a-row" + (row.state === "active" ? "" : " a2a-row--idle"),
+            className: "a2a-row",
             onClick: function () { props.onPick(row.profile); },
           },
             h("td", { className: "a2a-strong" }, row.profile),
@@ -123,22 +129,21 @@
     const f = props.filters;
     return h("div", null,
       h("div", { className: "a2a-filters" },
-        h("select", { className: "a2a-input", value: f.profile, onChange: function (e) { props.onFilter("profile", e.target.value); } },
-          h("option", { value: "" }, "All profiles"),
-          (props.profiles || []).map(function (p) { return h("option", { key: p, value: p }, p); })),
-        h("select", { className: "a2a-input", value: f.direction, onChange: function (e) { props.onFilter("direction", e.target.value); } },
-          h("option", { value: "" }, "Any direction"),
-          h("option", { value: "inbound" }, "Inbound"),
-          h("option", { value: "outbound" }, "Outbound")),
-        h("select", { className: "a2a-input", value: f.state, onChange: function (e) { props.onFilter("state", e.target.value); } },
-          h("option", { value: "" }, "Any state"),
-          ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED",
+        h(FilterSelect, { label: "Local profile", value: f.profile,
+          onChange: function (value) { props.onFilter("profile", value); },
+          options: [["", "All profiles"]].concat((props.profiles || []).map(function (p) { return [p, p]; })) }),
+        h(FilterSelect, { label: "Direction", value: f.direction,
+          onChange: function (value) { props.onFilter("direction", value); },
+          options: [["", "Any direction"], ["inbound", "Inbound"], ["outbound", "Outbound"]] }),
+        h(FilterSelect, { label: "Task state", value: f.state,
+          onChange: function (value) { props.onFilter("state", value); },
+          options: [["", "Any state"]].concat(["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED",
             "TASK_STATE_AUTH_REQUIRED", "TASK_STATE_COMPLETED", "TASK_STATE_FAILED",
             "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"].map(function (s) {
-              return h("option", { key: s, value: s }, s.replace("TASK_STATE_", "").toLowerCase());
-            })),
-        h("input", {
-          className: "a2a-input", placeholder: "peer", value: f.peer,
+              return [s, s.replace("TASK_STATE_", "").toLowerCase()];
+            })) }),
+        h(Input, {
+          className: "a2a-peer-filter", "aria-label": "Peer", placeholder: "Peer", value: f.peer,
           onChange: function (e) { props.onFilter("peer", e.target.value); },
         })),
       !data ? h("div", { className: "a2a-empty" }, "Loading...") :
@@ -238,7 +243,7 @@
     const d = props.detail;
     if (!d) return h("div", { className: "a2a-empty" }, "Loading task...");
     return h("div", null,
-      h("button", { className: "a2a-back", onClick: props.onBack }, "<- All tasks"),
+      h(Button, { className: "a2a-back", variant: "outline", type: "button", onClick: props.onBack }, "All tasks"),
       h("div", { className: "a2a-detail-head" },
         h("div", null,
           h("div", { className: "a2a-mono a2a-strong" }, d.task_id),
@@ -361,15 +366,15 @@
       setTab("tasks");
     };
 
-    return h("div", { className: "a2a-page" },
+    return h("div", { className: "a2a-page text-text-primary text-sm" },
       h("div", { className: "a2a-head" },
         h("div", null,
           h("h1", { className: "a2a-title" }, "A2A Activity"),
           h("div", { className: "a2a-sub" }, "Local gateway only · read-only · every configured profile")),
         h("div", { className: "a2a-head-right" },
           h(WindowSelect, { value: window, onChange: setWindow }),
-          h("button", { className: "a2a-btn", onClick: function () { setDetail(null); setTab("overview"); } }, "Refresh"))),
-      h(Tabs, { tab: tab, onChange: function (t) { setDetail(null); setTab(t); } }),
+          h(Button, { variant: "outline", type: "button", onClick: function () { setDetail(null); setTab("overview"); } }, "Refresh"))),
+      h(ActivityTabs, { tab: tab, onChange: function (t) { setDetail(null); setTab(t); } }),
       h(Banner, { text: error }),
       tab === "overview" ? h(Overview, { data: overview, onPick: pickProfile }) : null,
       tab === "tasks" ? (detail

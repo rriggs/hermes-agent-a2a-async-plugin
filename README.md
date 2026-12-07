@@ -176,6 +176,14 @@ Every route is GET-only and opens each profile's `a2a_tasks.db` with `mode=ro`. 
 
 The shared data layer is `a2a_async_plugin/activity.py`; a future `hermes a2a-tasks monitor` TUI reuses it.
 
+The tab uses Hermes' semantic text styles and SDK controls so it follows the
+dashboard theme. With a built Hermes dashboard and Chrome or Chromium installed,
+run the browser contrast and interaction regression on an isolated dashboard:
+
+```bash
+uv run --no-project --with playwright python e2e/dashboard_theme.py --core /path/to/hermes-agent
+```
+
 ## Background awaits
 
 `a2a_await(background=true)` returns immediately with a `watch_id`. The watch persists in the
@@ -381,6 +389,7 @@ The agent-side package uses the stdlib HTTP transport and the A2A JSON-RPC proto
 | `dashboard/plugin_api.py` | GET-only dashboard router mounted at `/api/plugins/a2a-async/` |
 | `dashboard/dist/index.js` | Plain IIFE dashboard bundle: overview, tasks, task timeline, watches |
 | `dashboard/dist/style.css` | Dashboard tab styles |
+| `e2e/dashboard_theme.py` | Browser smoke test for text contrast and controls on a real, isolated Hermes dashboard |
 | `tests/test_inbound_files.py` | Regression tests for inbound file parts, safe URL downloads, and request limits |
 | `tests/test_outbound_parts.py` | Regression tests for negotiated DataPart/FilePart replies and persistence |
 | `tests/test_status_timestamp.py` | Regression tests for `Task.status.timestamp` recording, reads, migration, and ownership transitions |

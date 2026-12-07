@@ -168,6 +168,10 @@ def fleet(tmp_path: Path) -> dict:
         watch_id="watch-paused", session_id="session-in", target={"targets": [{"peer": "amy"}]},
         tasks=[("amy", "task-paused")],
     )
+    watch_store.create(
+        watch_id="watch-expired", session_id="session-in", target={"targets": [{"peer": "amy"}]},
+        tasks=[("amy", "task-expired")],
+    )
     with sqlite3.connect(watch_db) as conn:
         conn.execute(
             "UPDATE a2a_watch_items SET state='working', short_state='working', next_poll_at=0 "
@@ -177,6 +181,13 @@ def fleet(tmp_path: Path) -> dict:
         conn.execute(
             "UPDATE a2a_watch_items SET next_poll_at=? WHERE watch_id='watch-paused'",
             (now + 30,),
+        )
+        conn.execute(
+            "UPDATE a2a_watch_items SET state='working', short_state='working', next_poll_at=0 "
+            "WHERE watch_id='watch-expired'"
+        )
+        conn.execute(
+            "UPDATE a2a_watches SET expires_at=? WHERE watch_id='watch-expired'", (now - 60,)
         )
         conn.commit()
     return {"root": tmp_path, "alpha": alpha, "now": now}
@@ -195,7 +206,7 @@ def test_overview_lists_only_enabled_and_configured_profiles(fleet):
     assert alpha["working"] == 2        # task-out and the old stuck task
     assert alpha["done"] == 1
     assert alpha["failed"] == 0
-    assert alpha["watches"] == 3
+    assert alpha["watches"] == 4
     assert "home" not in alpha
     assert by_name["delta"]["state"] == "inactive"
     assert by_name["delta"]["db_present"] is False
@@ -252,9 +263,9 @@ def test_unreadable_or_absent_task_returns_none(fleet):
 
 def test_watches_are_active_only_and_carry_item_state(fleet):
     data = activity.list_watches(root=fleet["root"], now=fleet["now"])
-    assert data["total"] == 3
+    assert data["total"] == 4
     by_id = {watch["watch_id"]: watch for watch in data["items"]}
-    assert set(by_id) == {"watch-live", "watch-due", "watch-paused"}
+    assert set(by_id) == {"watch-live", "watch-due", "watch-paused", "watch-expired"}
     watch = by_id["watch-live"]
     assert watch["state"] == "active"
     assert watch["item_count"] == 3 and watch["targets"] == 2
@@ -266,6 +277,7 @@ def test_watches_are_active_only_and_carry_item_state(fleet):
     assert done and done[0]["completed_at"] == fleet["now"] - 10
     assert by_id["watch-due"]["next_poll_at"] == 0.0
     assert by_id["watch-paused"]["next_poll_at"] is None
+    assert by_id["watch-expired"]["next_poll_at"] is None
 
 
 def test_every_connection_is_read_only_and_nothing_changes(fleet):
@@ -546,6 +558,26 @@ def test_reader_tolerates_an_older_task_schema(tmp_path):
     overview = activity.overview("all", root=root, now=now)["items"][0]
     assert overview["task_count"] == 1
     assert overview["done"] == 1
+
+
+def test_symlink_loop_store_does_not_break_other_profiles(tmp_path):
+    root = tmp_path / "hermes"
+    _write_config(root, enabled=True, agents=True)
+    alpha = root / "profiles" / "alpha"
+    _write_config(alpha, enabled=True, agents=True)
+    (alpha / "a2a_tasks.db").symlink_to(alpha / "a2a_tasks.db")
+    beta = root / "profiles" / "beta"
+    _write_config(beta, enabled=True, agents=True)
+    now = time.time()
+    _make_task(beta, "task-beta", "ctx-beta", "amy", direction="inbound",
+               state=protocol.STATE_WORKING, created=now - 60)
+    overview = {row["profile"]: row for row in activity.overview(root=root, now=now)["items"]}
+    assert overview["alpha"]["db_present"] is False
+    assert overview["beta"]["state"] == "active"
+    listed = activity.list_tasks(root=root, now=now)
+    assert listed["total"] == 1
+    assert listed["items"][0]["profile"] == "beta"
+    assert activity.list_watches(root=root, now=now)["total"] == 0
 
 
 def _snapshot(path: Path) -> str:

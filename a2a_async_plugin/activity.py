@@ -56,7 +56,7 @@ def _contained_file(home: Path, name: str) -> Optional[Path]:
     try:
         home_resolved = home.resolve()
         path = (home / name).resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if path.parent != home_resolved or not path.is_file():
         return None
@@ -140,7 +140,7 @@ def _profile_refs(root: Path) -> list[ProfileRef]:
     use_core = False
     try:
         use_core = root.resolve() == default_root().resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         use_core = False
     if use_core:
         try:
@@ -159,12 +159,15 @@ def _profile_refs(root: Path) -> list[ProfileRef]:
                     candidates.append((child.name, child))
     seen: set[Path] = set()
     refs: list[ProfileRef] = []
-    root_home = root.resolve()
+    try:
+        root_home = root.resolve()
+    except (OSError, RuntimeError):
+        return []
     for name, home in candidates:
         home = Path(home).expanduser()
         try:
             resolved = home.resolve()
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         # A profile directory can be a symlink to another root. Only homes
         # contained by the selected Hermes root are local to this view; an
@@ -731,11 +734,11 @@ def _conversation(ref: ProfileRef, context_id: Optional[str], task_id: str) -> l
     try:
         home = ref.home.resolve()
         base = ref.conversations_dir.resolve()
-    except OSError:
+        path = (base / f"{conversation_filename(context_id)}.jsonl").resolve()
+    except (OSError, RuntimeError):
         return []
     if not base.is_relative_to(home):
         return []
-    path = (base / f"{conversation_filename(context_id)}.jsonl").resolve()
     if path.parent != base or not path.is_file():
         return []
     entries: list[dict[str, Any]] = []
@@ -910,7 +913,8 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                     and str(item["state"] or "") not in WATCH_ITEM_SKIP_STATES
                 ]
                 next_poll = None
-                if watch["state"] == "active":
+                expires = _num(watch["expires_at"])
+                if watch["state"] == "active" and expires is not None and expires > current:
                     next_poll = min(
                         (i["next_poll_at"] for i in eligible if i["next_poll_at"] is not None),
                         default=None,

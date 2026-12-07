@@ -5,7 +5,59 @@ Owner: Sven
 Repository: https://github.com/rriggs/hermes-agent-a2a-async-plugin.git
 Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-plugin
 
-## Issue #28 work (current, 2026-11-30)
+## Issue #29 dashboard (current, 2026-12-05)
+
+- Issue: [#29](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/29) — a read-only,
+  web-first A2A activity view over local profile stores.
+- Branch: `feat/29-a2a-activity-dashboard`, cut from `main` at `81fd60d` (the `v0.6.2` tag points
+  at `e548d0a`). Plugin version is `0.7.0` on this branch.
+- Change: `a2a_async_plugin/activity.py` is the shared read-only layer (profile discovery, overview
+  counts, task list/detail, notes, conversation, inbound session lookup, active watches). Every
+  connection uses `mode=ro` and `PRAGMA query_only=ON`; no HTTP client, no peer RPC. `dashboard/`
+  adds the manifest, a GET-only FastAPI router under `/api/plugins/a2a-async/`, and a plain IIFE
+  tab at `/a2a` with overview, tasks, a merged task timeline, and watches. Inbound traces come
+  from the dashboard's existing `/api/sessions/{id}/messages` projection; an outbound task says
+  the peer's reasoning and tool calls are not exported.
+- Verification (tree at `90c2522`): host suite 526 passed, 4 skipped; clean-export container suite
+  528 passed, 2 skipped with all three `a2a-sdk` interoperability tests, and `plugins
+  validate`/`doctor` on the export. TUI delivery E2E PASS; classic CLI refusal E2E PASS
+  (`refused=true`, 0 peer polls, 0 watch rows). `node --check` on the bundle.
+- Browser smoke on a scratch dashboard at 1280px: the overview rendered 17 profiles, clicking a
+  profile filtered to its two 24 h tasks, an outbound detail showed the REQUEST and the OUTPUT at
+  the stored completion time, and an inbound detail (window `all`) rendered REQUEST, THINK, TOOL,
+  and RESULT rows from the 166-message session plus a structured output part. The first click
+  exposed a null-loading crash in the task summary; it is fixed and the rerun had no page errors.
+- Review round 1 (Amy, `af2047f`): two high findings (profile-home containment and the
+  conversation filename/containment mismatch) and six medium findings (absolute home disclosure,
+  activity-only window, capped counts, watch poll eligibility, detail projections, and missing
+  read-only/window test pins). Fixed in `4d0c850`; the activity suite is now 18 tests.
+- Review round 2 (Amy, `9f8e0ec`): one high (the store files themselves were not containment
+  checked) and two medium (the `next_poll_at=0` due-now sentinel was dropped, and the per-profile
+  `LIMIT` preceded the message-aware sort). Fixed in `d99b1a9`: stores must resolve directly under
+  the profile home; zero is preserved as due-now while paused/expiring watches show no poll time;
+  the message key is in the SQL order before the limit. Tests now give each window timestamp its
+  own fixture, cover store-file and conversation-file symlinks, the due-now and paused watch
+  cases, and a limit=1 message-aware case.
+- Review round 3 (Amy, `53066c1`): one medium (a symlink loop makes `Path.resolve()` raise
+  `RuntimeError`, which escaped `_contained_file` and aborted every reader) and one medium (an
+  expired watch could still display `due` when its stored state was active). Fixed in `90c2522`:
+  resolution failures are treated as an unavailable store across store, home, and conversation
+  paths, and a poll time requires an unexpired watch. Tests cover a self-referential store with a
+  healthy sibling and an expired active watch; the activity suite is now 19 tests.
+- Review round 4 (Amy, `b408823`): **ACCEPT**. Both round-3 findings are closed; separate probes
+  confirmed a looping `a2a_tasks.db`, `state.db`, conversation file, and profile/root path are all
+  isolated, and the expired-watch check agrees with `WatchStore.due()` before, at, and after
+  expiry. She ran 139 targeted tests on Python 3.12 (all 19 activity tests), the read-only snapshot
+  check, and the GET-only/auth probes: unauthenticated GET 401, authenticated GET 200, POST
+  rejected. No new blocking findings.
+- Performance after the change: overview 399 ms over 17 profiles; all-window task list 185 ms over
+  2,079 rows.
+- Note: the repo `.gitignore` excludes `dist/`; `dashboard/dist/*` is force-added and verified in
+  the clean export.
+- Next: merge PR #32 after operator approval, release 0.7.0, and deploy it. The 0.6.2 activation is
+  still pending the hai/emerald/diamond gateway restarts from the earlier release.
+
+## Issue #28 work (released in v0.6.2, 2026-12-04)
 
 - Issue: [#28](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/28) —
   `Task.status.timestamp` was render time, so every `tasks/get` / `tasks/list` read reported
@@ -41,8 +93,9 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
   the live `sven` store (153 rows): user_version 11 to 12, `status_updated_at` added, completed
   rows backfilled from `completed_at`, and the rendered timestamp identical across reads one
   second apart.
-- Next: tag `v0.6.2` on `e548d0a` and deploy to the 23 gateway copies, then verify each reports
-  0.6.2. Optional: correct the replay-surface sentence in the merged PR #31 description.
+- Next: released. `v0.6.2` is tagged on `e548d0a`; `main` is `81fd60d` with the post-merge docs.
+  All 23 copies (17 diamond, 5 emerald, 1 hai) are staged at 0.6.2 and validate; the gateways still
+  report 0.6.1 until their restarts land. Alex was offline and is not part of the 23.
 
 ## Released state: v0.6.1 (2026-11-12)
 

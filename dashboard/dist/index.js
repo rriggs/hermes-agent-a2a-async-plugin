@@ -261,6 +261,12 @@
     }));
   }
 
+  function nextPoll(watch) {
+    if (watch.state !== "active") return "-";
+    if (watch.next_poll_at === 0) return "due";
+    return rel(watch.next_poll_at);
+  }
+
   function Watches(props) {
     const data = props.data;
     if (!data) return h("div", { className: "a2a-empty" }, "Loading...");
@@ -276,7 +282,7 @@
           h("td", null, w.state),
           h("td", null, w.item_count + "/" + w.targets, h(WatchItems, { items: w.items })),
           h("td", null, w.errors),
-          h("td", null, rel(w.next_poll_at)),
+          h("td", null, nextPoll(w)),
           h("td", null, w.queued_publications),
           h("td", { className: "a2a-mono a2a-dim" }, w.lease_owner || "-"),
           h("td", null, rel(w.expires_at)));

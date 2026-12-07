@@ -137,6 +137,11 @@ def fleet(tmp_path: Path) -> dict:
             (now + 30,),
         )
         conn.execute(
+            "UPDATE a2a_watch_items SET next_poll_at=? "
+            "WHERE watch_id='watch-live' AND task_id='task-out'",
+            (now + 60,),
+        )
+        conn.execute(
             "INSERT INTO a2a_watch_publications (event_id, watch_id, content, metadata_json, "
             "created_at, attempts, next_attempt_at, published_at) VALUES (?,?,?,?,?,?,?,NULL)",
             ("evt-1", "watch-live", "{}", "{}", now, 1, now),
@@ -155,6 +160,25 @@ def fleet(tmp_path: Path) -> dict:
     with sqlite3.connect(watch_db) as conn:
         conn.execute("UPDATE a2a_watches SET state='complete' WHERE watch_id='watch-done'")
         conn.commit()
+    watch_store.create(
+        watch_id="watch-due", session_id="session-in", target={"targets": [{"peer": "amy"}]},
+        tasks=[("amy", "task-due")],
+    )
+    watch_store.create(
+        watch_id="watch-paused", session_id="session-in", target={"targets": [{"peer": "amy"}]},
+        tasks=[("amy", "task-paused")],
+    )
+    with sqlite3.connect(watch_db) as conn:
+        conn.execute(
+            "UPDATE a2a_watch_items SET state='working', short_state='working', next_poll_at=0 "
+            "WHERE watch_id='watch-due'"
+        )
+        conn.execute("UPDATE a2a_watches SET state='paused' WHERE watch_id='watch-paused'")
+        conn.execute(
+            "UPDATE a2a_watch_items SET next_poll_at=? WHERE watch_id='watch-paused'",
+            (now + 30,),
+        )
+        conn.commit()
     return {"root": tmp_path, "alpha": alpha, "now": now}
 
 
@@ -171,7 +195,7 @@ def test_overview_lists_only_enabled_and_configured_profiles(fleet):
     assert alpha["working"] == 2        # task-out and the old stuck task
     assert alpha["done"] == 1
     assert alpha["failed"] == 0
-    assert alpha["watches"] == 1
+    assert alpha["watches"] == 3
     assert "home" not in alpha
     assert by_name["delta"]["state"] == "inactive"
     assert by_name["delta"]["db_present"] is False
@@ -228,9 +252,10 @@ def test_unreadable_or_absent_task_returns_none(fleet):
 
 def test_watches_are_active_only_and_carry_item_state(fleet):
     data = activity.list_watches(root=fleet["root"], now=fleet["now"])
-    assert data["total"] == 1
-    watch = data["items"][0]
-    assert watch["watch_id"] == "watch-live"
+    assert data["total"] == 3
+    by_id = {watch["watch_id"]: watch for watch in data["items"]}
+    assert set(by_id) == {"watch-live", "watch-due", "watch-paused"}
+    watch = by_id["watch-live"]
     assert watch["state"] == "active"
     assert watch["item_count"] == 3 and watch["targets"] == 2
     assert watch["errors"] == 2
@@ -239,6 +264,8 @@ def test_watches_are_active_only_and_carry_item_state(fleet):
     assert {item["peer"] for item in watch["items"]} == {"amy", "dean"}
     done = [item for item in watch["items"] if item["state"] == "done"]
     assert done and done[0]["completed_at"] == fleet["now"] - 10
+    assert by_id["watch-due"]["next_poll_at"] == 0.0
+    assert by_id["watch-paused"]["next_poll_at"] is None
 
 
 def test_every_connection_is_read_only_and_nothing_changes(fleet):
@@ -322,6 +349,105 @@ def test_conversation_uses_writer_filename_and_stays_inside(tmp_path):
     detail = activity.task_detail("task-link", "beta", root=root, now=now)
     assert detail is not None
     assert detail["conversation"] == []
+
+    _make_task(alpha, "task-file", "ctx-file", "amy", direction="inbound",
+               state=protocol.STATE_WORKING, created=now - 60)
+    file_leak = tmp_path / "leak-file.jsonl"
+    file_leak.write_text(
+        json.dumps({"ts": now, "role": "user", "text": "LEAK", "task_id": "task-file"}) + "\n",
+        encoding="utf-8",
+    )
+    inside = alpha / "a2a_conversations"
+    inside.mkdir(exist_ok=True)
+    (inside / f"{protocol.conversation_filename('ctx-file')}.jsonl").symlink_to(file_leak)
+    detail = activity.task_detail("task-file", "alpha", root=root, now=now)
+    assert detail is not None
+    assert detail["conversation"] == []
+
+
+def test_store_symlinks_outside_home_are_ignored(tmp_path):
+    root = tmp_path / "hermes"
+    _write_config(root, enabled=True, agents=True)
+    alpha = root / "profiles" / "alpha"
+    _write_config(alpha, enabled=True, agents=True)
+    beta = root / "profiles" / "beta"
+    _write_config(beta, enabled=True, agents=True)
+    now = time.time()
+    _make_task(alpha, "task-alpha", "ctx-alpha", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 60, completed=now - 30)
+    outside_tasks = tmp_path / "outside-tasks.db"
+    (alpha / "a2a_tasks.db").rename(outside_tasks)
+    (alpha / "a2a_tasks.db").symlink_to(outside_tasks)
+    overview = {row["profile"]: row for row in activity.overview(root=root, now=now)["items"]}
+    assert overview["alpha"]["db_present"] is False
+    assert activity.list_tasks(profile="alpha", root=root, now=now)["total"] == 0
+    assert activity.task_detail("task-alpha", "alpha", root=root, now=now) is None
+
+    _make_task(beta, "task-beta", "ctx-beta", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 60, completed=now - 30)
+    _add_session(beta, "session-beta", "ctx-beta")
+    outside_state = tmp_path / "outside-state.db"
+    (beta / "state.db").rename(outside_state)
+    (beta / "state.db").symlink_to(outside_state)
+    detail = activity.task_detail("task-beta", "beta", root=root, now=now)
+    assert detail is not None
+    assert detail["session"] is None
+    assert detail["trace"]["available"] is False
+
+
+def test_each_activity_timestamp_qualifies_independently(tmp_path):
+    root = tmp_path / "hermes"
+    _write_config(root, enabled=True, agents=True)
+    alpha = root / "profiles" / "alpha"
+    _write_config(alpha, enabled=True, agents=True)
+    now = time.time()
+    db = alpha / "a2a_tasks.db"
+    _make_task(alpha, "completion-only", "ctx-c", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 3 * 86400, completed=now - 60)
+    _make_task(alpha, "status-only", "ctx-s", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 3 * 86400,
+               completed=now - 3 * 86400)
+    _make_task(alpha, "deferred-only", "ctx-d", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 3 * 86400,
+               completed=now - 3 * 86400)
+    _make_task(alpha, "message-only", "ctx-m", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 3 * 86400,
+               completed=now - 3 * 86400)
+    _make_task(alpha, "creation-only", "ctx-n", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 60, completed=now - 60)
+    _add_note(alpha, "message-only", "msg-only", "recent", now - 60)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE a2a_tasks SET status_updated_at=? WHERE task_id='completion-only'",
+                     (now - 3 * 86400,))
+        conn.execute("UPDATE a2a_tasks SET status_updated_at=? WHERE task_id='status-only'",
+                     (now - 60,))
+        conn.execute("UPDATE a2a_tasks SET status_updated_at=?, deferred_at=? "
+                     "WHERE task_id='deferred-only'",
+                     (now - 3 * 86400, now - 60))
+        conn.execute("UPDATE a2a_tasks SET status_updated_at=? WHERE task_id='message-only'",
+                     (now - 3 * 86400,))
+        conn.execute("UPDATE a2a_tasks SET completed_at=0, status_updated_at=0 "
+                     "WHERE task_id='creation-only'")
+        conn.commit()
+    ids = {item["task_id"] for item in activity.list_tasks(root=root, now=now)["items"]}
+    assert ids == {"completion-only", "status-only", "deferred-only", "message-only", "creation-only"}
+
+
+def test_display_limit_uses_message_aware_order(tmp_path):
+    root = tmp_path / "hermes"
+    _write_config(root, enabled=True, agents=True)
+    alpha = root / "profiles" / "alpha"
+    _write_config(alpha, enabled=True, agents=True)
+    now = time.time()
+    _make_task(alpha, "old-with-message", "ctx-om", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 2 * 86400,
+               completed=now - 2 * 86400)
+    _add_note(alpha, "old-with-message", "msg-late", "late message", now - 60)
+    _make_task(alpha, "newer", "ctx-new", "amy", direction="inbound",
+               state=protocol.STATE_COMPLETED, created=now - 3600, completed=now - 3600)
+    data = activity.list_tasks(limit=1, root=root, now=now)
+    assert data["total"] == 2
+    assert [item["task_id"] for item in data["items"]] == ["old-with-message"]
 
 
 def test_window_uses_recent_activity_not_only_creation(tmp_path):

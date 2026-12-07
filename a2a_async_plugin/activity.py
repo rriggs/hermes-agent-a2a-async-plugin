@@ -46,6 +46,23 @@ MAX_TASKS = 1000
 MAX_TEXT = 100_000
 
 
+def _contained_file(home: Path, name: str) -> Optional[Path]:
+    """A store file directly inside the resolved profile home.
+
+    A profile can contain a symlink to another profile's store. ``mode=ro``
+    prevents writes but not cross-profile reads, so resolve the file and reject
+    anything whose parent is not the home itself.
+    """
+    try:
+        home_resolved = home.resolve()
+        path = (home / name).resolve()
+    except OSError:
+        return None
+    if path.parent != home_resolved or not path.is_file():
+        return None
+    return path
+
+
 @dataclass(frozen=True)
 class ProfileRef:
     """One local profile that has the plugin enabled and peers configured."""
@@ -54,12 +71,12 @@ class ProfileRef:
     home: Path
 
     @property
-    def db_path(self) -> Path:
-        return self.home / "a2a_tasks.db"
+    def db_path(self) -> Optional[Path]:
+        return _contained_file(self.home, "a2a_tasks.db")
 
     @property
-    def state_path(self) -> Path:
-        return self.home / "state.db"
+    def state_path(self) -> Optional[Path]:
+        return _contained_file(self.home, "state.db")
 
     @property
     def conversations_dir(self) -> Path:
@@ -210,6 +227,19 @@ def _has_messages(conn: sqlite3.Connection) -> bool:
     return {"task_id", "text", "created_at"} <= columns
 
 
+def _watch_ts(value: Any) -> Optional[float]:
+    """A watch timestamp where 0 means "due now", not "missing"."""
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number < 0 or number != number or number == float("inf"):
+        return None
+    return number
+
+
 def _num(value: Any) -> Optional[float]:
     if value is None:
         return None
@@ -343,6 +373,7 @@ def _task_rows(
         where.append("state = ?")
         params.append(state)
     last_note = ""
+    note_sort = "0"
     if has_messages:
         last_note = (
             ", (SELECT substr(m.text, 1, 240) FROM a2a_task_messages m "
@@ -350,12 +381,17 @@ def _task_rows(
             ", (SELECT MAX(m.created_at) FROM a2a_task_messages m "
             "WHERE m.task_id = t.task_id) AS last_note_at"
         )
+        note_sort = (
+            "COALESCE((SELECT MAX(m.created_at) FROM a2a_task_messages m "
+            "WHERE m.task_id = t.task_id), 0)"
+        )
     order_placeholders = ",".join("?" for _ in TERMINAL_STATES)
+    order_activity = f"MAX({_activity_expr(columns, 't')}, {note_sort})"
     sql = (
         f"SELECT {_select_list(columns, _TASK_COLUMNS)}{last_note} "
         f"FROM a2a_tasks t WHERE {' AND '.join(where)} "
         f"ORDER BY CASE WHEN state IN ({order_placeholders}) THEN 1 ELSE 0 END, "
-        f"{_activity_expr(columns, 't')} DESC LIMIT ?"
+        f"{order_activity} DESC LIMIT ?"
     )
     params.extend(sorted(TERMINAL_STATES))
     params.append(max(1, min(int(limit), MAX_TASKS)))
@@ -409,7 +445,7 @@ def _count_tasks(
 def _overview_profile(ref: ProfileRef, cutoff: float, now: float) -> dict[str, Any]:
     base = {
         "profile": ref.name,
-        "db_present": ref.db_path.is_file(),
+        "db_present": ref.db_path is not None,
         "state": "inactive",
         "direction": "-",
         "working": 0,
@@ -422,10 +458,11 @@ def _overview_profile(ref: ProfileRef, cutoff: float, now: float) -> dict[str, A
         "last_activity_iso": None,
         "task_count": 0,
     }
-    if not ref.db_path.is_file():
+    db = ref.db_path
+    if db is None:
         return base
     try:
-        conn = _connect(ref.db_path)
+        conn = _connect(db)
     except sqlite3.Error:
         return base
     try:
@@ -557,10 +594,11 @@ def list_tasks(
     items: list[dict[str, Any]] = []
     total = 0
     for ref in refs:
-        if not ref.db_path.is_file():
+        db = ref.db_path
+        if db is None:
             continue
         try:
-            conn = _connect(ref.db_path)
+            conn = _connect(db)
         except sqlite3.Error:
             continue
         try:
@@ -591,10 +629,11 @@ def list_tasks(
 
 
 def _task_detail(ref: ProfileRef, task_id: str, now: float) -> Optional[dict[str, Any]]:
-    if not ref.db_path.is_file():
+    db = ref.db_path
+    if db is None:
         return None
     try:
-        conn = _connect(ref.db_path)
+        conn = _connect(db)
     except sqlite3.Error:
         return None
     try:
@@ -749,10 +788,11 @@ def _like_escape(value: str) -> str:
 
 
 def _session_for(ref: ProfileRef, context_id: Optional[str], direction: Optional[str]) -> Optional[dict[str, Any]]:
-    if not context_id or direction != "inbound" or not ref.state_path.is_file():
+    state = ref.state_path
+    if not context_id or direction != "inbound" or state is None:
         return None
     try:
-        conn = _connect(ref.state_path)
+        conn = _connect(state)
     except sqlite3.Error:
         return None
     try:
@@ -785,10 +825,11 @@ def _session_for(ref: ProfileRef, context_id: Optional[str], direction: Optional
 def task_notes(task_id: str, profile: str, *, root: str | Path | None = None) -> Optional[list[dict[str, Any]]]:
     root_path = default_root(root)
     ref = _profile_by_name(profile, root_path)
-    if ref is None or not ref.db_path.is_file():
+    db = ref.db_path if ref is not None else None
+    if db is None:
         return None
     try:
-        conn = _connect(ref.db_path)
+        conn = _connect(db)
     except sqlite3.Error:
         return None
     try:
@@ -813,10 +854,11 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
         refs = [ref for ref in refs if ref.name == profile]
     items: list[dict[str, Any]] = []
     for ref in refs:
-        if not ref.db_path.is_file():
+        db = ref.db_path
+        if db is None:
             continue
         try:
-            conn = _connect(ref.db_path)
+            conn = _connect(db)
         except sqlite3.Error:
             continue
         try:
@@ -844,7 +886,7 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                             "state": item["state"],
                             "short_state": item["short_state"],
                             "errors": item["errors"],
-                            "next_poll_at": _num(item["next_poll_at"]),
+                            "next_poll_at": _watch_ts(item["next_poll_at"]),
                             "completed_at": _num(item["completed_at"]),
                             "context_id": item["context_id"],
                         })
@@ -867,6 +909,12 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                     if item["completed_at"] is None
                     and str(item["state"] or "") not in WATCH_ITEM_SKIP_STATES
                 ]
+                next_poll = None
+                if watch["state"] == "active":
+                    next_poll = min(
+                        (i["next_poll_at"] for i in eligible if i["next_poll_at"] is not None),
+                        default=None,
+                    )
                 items.append({
                     "profile": ref.name,
                     "watch_id": watch["watch_id"],
@@ -876,10 +924,7 @@ def list_watches(profile: Optional[str] = None, *, root: str | Path | None = Non
                     "items": watch_items,
                     "item_count": len(watch_items),
                     "errors": sum(int(i["errors"] or 0) for i in watch_items),
-                    "next_poll_at": min(
-                        (i["next_poll_at"] for i in eligible if i["next_poll_at"]),
-                        default=None,
-                    ),
+                    "next_poll_at": next_poll,
                     "queued_publications": queued,
                     "lease_owner": watch["lease_owner"],
                     "lease_until": _num(watch["lease_until"]),

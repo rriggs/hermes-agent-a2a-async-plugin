@@ -5,7 +5,37 @@ Owner: Sven
 Repository: https://github.com/rriggs/hermes-agent-a2a-async-plugin.git
 Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-plugin
 
-## Issue #29 dashboard (current, 2026-12-05)
+## v0.7.1 host cleanup-kwarg compatibility (current, 2026-12-17)
+
+- Branch: `fix/extract-response-cleanup-kwarg`, cut from `main` at `e69fc37` (`v0.7.0`).
+  Plugin version is `0.7.1`.
+- Problem: Hermes v1.0.6 (`8777a6515a6`, "fix(gateway): stage Docker attachments before sandbox
+  reclaim can revoke access") added `cleanup=None` to
+  `BasePlatformAdapter._extract_response_content()` and now calls it with `cleanup=<ExitStack>`
+  (`gateway/platforms/base.py:4168`, call site `base.py:4289`). The plugin's override at
+  `a2a_async_plugin/adapter.py:2381` accepted only `is_ephemeral_response`, so every inbound A2A
+  reply on a v1.0.6 host raised
+  `TypeError: A2AAdapter._extract_response_content() got an unexpected keyword argument 'cleanup'`
+  after the turn completed, and the task was recorded `TASK_STATE_FAILED` / `[agent processing
+  failed]`. Confirmed on hai (4 inbound tasks FAILED, 10 log errors), emerald (16 errors), and
+  by a live `a2a_call` to hai.
+- Fix: the override accepts `**kwargs` and forwards them to
+  `super()._extract_response_content(...)`, so a host that passes `cleanup` gets it (and older
+  hosts that pass nothing keep working).
+- Regression test: `tests/test_outbound_parts.py::test_extract_response_content_accepts_the_host_cleanup_kwarg`
+  drives the hook with `cleanup=contextlib.ExitStack()`. Pre-fix control at `e69fc37` fails the
+  new test plus the two host-delivery tests with the exact TypeError; the fixed tree passes.
+- Verification (worktree at `e69fc37` + this change): host suite 524 passed, 7 skipped; clean-export
+  container suite 528 passed, 3 skipped (one skip is the new test gated on the host core exposing
+  the `cleanup` kwarg — the container image's core predates v1.0.6); TUI delivery E2E PASS; classic
+  CLI refusal E2E PASS (`refused=true`, 0 peer polls, 0 watch rows). Pre-fix control at `e69fc37`
+  fails the new test plus the two host-delivery tests with the exact TypeError.
+- Next: commit, tag `v0.7.1`, push, deploy to diamond (17 copies), emerald (5), hai (1), alex (1),
+  and reload the a2a platform adapters (control-socket `reload-plugins`) instead of a gateway
+  restart. Emerald's gateway stays untouched per operator instruction and picks 0.7.1 up on its
+  next restart.
+
+## Issue #29 dashboard (historical, shipped in v0.7.0, 2026-12-05)
 
 - Issue: [#29](https://github.com/rriggs/hermes-agent-a2a-async-plugin/issues/29) — a read-only,
   web-first A2A activity view over local profile stores.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import asyncio
+import contextlib
 from concurrent.futures import Future
 import copy
 import hashlib
@@ -721,6 +722,28 @@ def _host_event(adapter, context_id, task_id):
         source=adapter.build_source(chat_id=context_id, chat_type="dm", user_id="peer"),
         message_id=task_id,
     )
+
+
+def test_extract_response_content_accepts_the_host_cleanup_kwarg(monkeypatch, tmp_path):
+    """Hermes 1.0.6+ passes cleanup=<ExitStack> to this hook; the override must forward it
+    instead of raising TypeError and failing every inbound reply."""
+    import inspect
+
+    from gateway.platforms.base import BasePlatformAdapter
+
+    if "cleanup" not in inspect.signature(
+            BasePlatformAdapter._extract_response_content).parameters:
+        pytest.skip("host core predates the cleanup kwarg (Hermes < 1.0.6)")
+    adapter = _adapter_at(monkeypatch, tmp_path)
+    event = _host_event(adapter, "ctx-cleanup", "task-cleanup")
+
+    with contextlib.ExitStack() as stack:
+        extracted = asyncio.run(adapter._extract_response_content(
+            "plain reply", event, adapter._event_session_key(event),
+            is_ephemeral_response=False, cleanup=stack,
+        ))
+
+    assert extracted.text_content == "plain reply"
 
 
 def test_host_response_delivery_attaches_the_media_file(monkeypatch, tmp_path):

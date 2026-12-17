@@ -3,7 +3,7 @@
   "label": "A2A",
   "description": "Cross-profile A2A activity: tasks, progress notes, traces, and background watches. Read-only, local gateway only.",
   "icon": "Activity",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "tab": { "path": "/a2a", "position": "after:sessions" },
   "slots": [],
   "entry": "dist/index.js",

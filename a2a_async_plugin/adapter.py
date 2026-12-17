@@ -2379,9 +2379,12 @@ class A2AAdapter(BasePlatformAdapter):
     # real host path.
 
     async def _extract_response_content(self, response, event, session_key, *,
-                                        is_ephemeral_response):
+                                        is_ephemeral_response, **kwargs):
+        # Forward host-supplied keyword args (Hermes 1.0.6+ passes cleanup=<ExitStack>
+        # for Docker attachment staging); older hosts pass none.
         extracted = await super()._extract_response_content(
             response, event, session_key, is_ephemeral_response=is_ephemeral_response,
+            **kwargs,
         )
         chat_id = str(getattr(getattr(event, "source", None), "chat_id", "") or "")
         if chat_id:

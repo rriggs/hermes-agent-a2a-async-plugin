@@ -8,7 +8,8 @@ Workspace: /home/hermes/.hermes/profiles/sven/workspace/hermes-agent-a2a-async-p
 ## v0.7.1 host cleanup-kwarg compatibility (current, 2026-12-17)
 
 - Branch: `fix/extract-response-cleanup-kwarg`, cut from `main` at `e69fc37` (`v0.7.0`).
-  Plugin version is `0.7.1`.
+  Plugin version is `0.7.1`. Also merges `fix/33-dashboard-semantic-text` (`f2847f2`, issue #33)
+  so the release tree matches the dashboard dist Diamond already had deployed under 0.7.0.
 - Problem: Hermes v1.0.6 (`8777a6515a6`, "fix(gateway): stage Docker attachments before sandbox
   reclaim can revoke access") added `cleanup=None` to
   `BasePlatformAdapter._extract_response_content()` and now calls it with `cleanup=<ExitStack>`
